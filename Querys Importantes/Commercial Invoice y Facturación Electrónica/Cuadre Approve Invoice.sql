@@ -1,4 +1,4 @@
-DECLARE @WayBill VARCHAR(50) = 'APP-20260706'
+DECLARE @WayBill VARCHAR(50) = 'APP-20261020'
 
 -- Boxes donde las cantidades NO cuadran
 SELECT
