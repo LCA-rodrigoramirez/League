@@ -1,12 +1,24 @@
-USE LCA
+USE [LCA]
 GO
 
-CREATE OR ALTER VIEW [L2BrandDB].[VW_L2BRands_LCAReconciliation] AS
+SET ANSI_NULLS ON
+GO
+
+SET QUOTED_IDENTIFIER ON
+GO
+
+
+
+
+CREATE VIEW [L2BrandDB].[VW_L2BRands_LCAReconciliation_Detail] AS
 
 WITH CTE_SH AS (
 	SELECT
 		 [P.O.]					= A.PONumber
 		,[Style]				= A.StyleNumber
+		,[Color]				= A.StyleColor
+		,[Size]					= A.[Size]
+		,[ItemNumber]           = CAST(LCA_L2B.[InvItemID] AS NVARCHAR(100))
 		,[Description]			= CASE
 									WHEN A.[StyleNumber] NOT IN ('-','Fabric','Trim','Supplies','SWATCH')
 									THEN NULL
@@ -18,7 +30,7 @@ WITH CTE_SH AS (
 		,[Pcs E]				= A.Qty
 		,[Total $]				= A.[Total$]
 		,[Invoice Date]			= A.ShipDate
-		,[Invoice]				= SH.DM
+		,[Invoice]				= IIF(A.Waybill LIKE 'ARD%', 'Service',COALESCE(SH.DM, MDB.DM,'TBD'))
 		,[Container]			= CASE
 									WHEN A.[StyleNumber] NOT IN ('-','Fabric','Trim','Supplies','SWATCH')
 									THEN A.Container
@@ -44,6 +56,7 @@ WITH CTE_SH AS (
 									ELSE 0 END
 		,[ManufactureID]        = A.[ManufactureID]
 	FROM AppsLCA.dbo.ImportExport_AnexoFacturacion AS A WITH(NOLOCK)
+	INNER JOIN AppsLCA.dbo.DTE_FACTURAS_ELECTRONICAS AS FE WITH(NOLOCK) ON A.Waybill = FE.Factura AND FE.invalidado = 0 AND idReceptor IN (1,4)
 	 LEFT JOIN
                 (
                     SELECT DISTINCT
@@ -52,7 +65,19 @@ WITH CTE_SH AS (
                     FROM [LCA].[dbo].[Shipments] AS SH WITH(NOLOCK)
 					WHERE SH.StatusID < 95
                 ) AS SH ON A.[Waybill] = SH.[WayBill]
+	LEFT JOIN OPENQUERY(MARIADB,'SELECT * FROM wordpress.VW_ImpExp_Imp_Output') AS MDB ON A.Waybill = MDB.Waybill
+	LEFT JOIN [AppsLCA].[legacycaps].[VW_LCA_L2B_InventoryID] LCA_L2B WITH (NOLOCK)
+    				ON A.[stylenumber] = LCA_L2B.[Style] AND A.[StyleColor] = LCA_L2B.[Color] AND A.[Size] = LCA_L2B.[Size]
 	WHERE CAST(A.ShipDate AS DATE) >= CAST(DATEADD(DAY, 1, EOMONTH(GETDATE(), -4)) AS DATE)
+	--AND 
+	--	(
+	--		A.[StyleNumber] IN ('-','Fabric','Trim','Supplies','SWATCH')
+	--		OR 
+	--		(
+	--			A.[StyleNumber] NOT IN ('-','Fabric','Trim','Supplies','SWATCH')
+	--			AND SH.DM IS NOT NULL
+	--		)
+	--	)
 )
 ,CTE_StyleHTS AS (
 	SELECT
@@ -68,6 +93,9 @@ WITH CTE_SH AS (
 SELECT
 	 [P.O.]
 	,[Style]
+	,[Color]
+	,[Size]
+	,[ItemNumber]
 	,[Description]
 	,[Base Price]
 	,[Emb Price]
@@ -86,6 +114,9 @@ FROM (
 	SELECT
 		 [P.O.]
 		,[Style]
+		,[Color]
+		,[Size]
+		,[ItemNumber]
 		,[Description]			= ISNULL(A.[Description], B.[US_HTSDescription])
 		,[Base Price]
 		,[Emb Price]
@@ -104,6 +135,9 @@ FROM (
 	GROUP BY
 		 A.[P.O.]
 		,A.[Style]
+		,[Color]
+		,[Size]
+		,[ItemNumber]
 		,ISNULL(A.[Description], B.[US_HTSDescription])
 		,A.[Base Price]
 		,A.[Emb Price]
@@ -111,6 +145,9 @@ FROM (
 		,A.[Invoice Date]
 		,A.[Invoice]
 		,A.[Container]
+		
 ) AS TB
-
+--WHERE Container = 'DESP-2026624'
 GO
+
+
