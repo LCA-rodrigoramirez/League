@@ -66,8 +66,8 @@ DROP TABLE IF EXISTS #CTE_LABOR
 
 DECLARE @DateNewFreight AS DATE = '2027-01-01'
 --Declare @VFecha date =    CONVERT(DATE, GETDATE() -4 ) 
-Declare @VFecha  date = '2026-08-01'
-Declare @VFecha2 date = '2026-08-31'
+Declare @VFecha  date = '2026-07-01'
+Declare @VFecha2 date = '2026-07-31'
 
 --  Declare @VWaybill varchar(200) = 'AIR-HW-20260629'-- 'AIR-BUND-20240820' --'AIR-BUND-20240621-NO CAFTA'  
 --Declare @VBatch varchar(200) = '27712211240' 
@@ -931,8 +931,8 @@ update #ABC11_Pre set PrintCount = iif( try_cast(PrintCount as int) is null, 0, 
 --order by BoxNumber
 return
 
--- Declare @VScreenPr decimal(12,2) = null
--- set @VScreenPr = (select top 1 LaborProduction from #SalesEmbroidery where code='ScreenPr')
+Declare @VScreenPr decimal(12,2) = null
+set @VScreenPr = (select top 1 LaborProduction from #SalesEmbroidery where code='ScreenPr')
 
 insert into #TBoxes2
 select distinct ABC11.*,
@@ -2586,33 +2586,51 @@ from #Report BD
     SELECT
 		 sum(Qty)
         ,sum(Total$) as total
-        -- ,BoxNumber
+        ,BoxNumber
     FROM #Report
-	-- WHERE Waybill = 'AIR-APP-20260803'
+	WHERE Waybill = 'SM20260710'
 	GROUP BY
 		BoxNumber
 	ORDER BY
 		BoxNumber
     -- GROUP BY
     --     ProductDivision
+	SELECT * FROM AppsLCA.dbo.ImportExport_ShipmentBoxAll WHERE BoxNumber = '01185833'
+
+	SELECT
+		 sum(Qty)
+        ,sum(Total$) as total
+		,BoxNumber
+	FROM AppsLCA.dbo.ImportExport_AnexoFacturacion WITH(NOLOCK) 
+	WHERE ShipDate >= '2026-07-01' AND ShipDate <= '2026-07-31'
+	and StyleNumber NOT IN ('-','Fabric','Trim','Supplies','SWATCH')
+	AND Waybill = 'SM20260710'
+	GROUP BY
+		BoxNumber
+	ORDER BY
+		BoxNumber
 
 	SELECT
 		 sum(Receiving_Cost * Qty) AS Receiving
         ,sum(Total$) as total
         -- ,Waybill
     FROM #Report
+
+	
 	-- GROUP BY Waybill
 	-- ORDER BY Waybill
 
 	SELECT  
-		SUM(Total_ReceivingCost)
+		sum(Receiving_Cost * Qty) AS Receiving
+        ,sum(Total$) as tota
 		,ProductDivision
 	FROM #Report
 	GROUP BY ProductDivision
 
+	SELECT * FROM #Report
+
 	SELECT * FROM #ABC11_Pre WHERE BoxNumber = '01207265'
 
-	SELECT * FROM AppsLCA.dbo.ImportExport_AnexoFacturacion WITH(NOLOCK) WHERE BoxNumber = '01207265'
     return
 	--WHERE BasePrice + Screen_Print + Embroidery + Sublimation <> Price
 
