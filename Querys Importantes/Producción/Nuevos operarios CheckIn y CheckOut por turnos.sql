@@ -12,26 +12,26 @@ CREATE TABLE #New_Operators
 
 INSERT INTO #New_Operators
 VALUES
-(36484,'EM044S','Embroidery # 44','Check In','Embroidery','DIA'),
-(36485,'EM044F','Embroidery # 44','Check Out','Embroidery','DIA'),
-(36497,'EM045S','Embroidery # 45','Check In','Embroidery','DIA'),
-(36513,'EM045F','Embroidery # 45','Check Out','Embroidery','DIA'),
-(36498,'EM046S','Embroidery # 46','Check In','Embroidery','DIA'),
-(36514,'EM046F','Embroidery # 46','Check Out','Embroidery','DIA'),
-(36499,'EM047S','Embroidery # 47','Check In','Embroidery','DIA'),
-(36515,'EM047F','Embroidery # 47','Check Out','Embroidery','DIA'),
-(36500,'EM048S','Embroidery # 48','Check In','Embroidery','DIA'),
-(36516,'EM048F','Embroidery # 48','Check Out','Embroidery','DIA'),
-(36484,'EM044NOCS','Embroidery # 44','Check In','Embroidery','NOC'),
-(36485,'EM044NOCF','Embroidery # 44','Check Out','Embroidery','NOC'),
-(36497,'EM045NOCS','Embroidery # 45','Check In','Embroidery','NOC'),
-(36513,'EM045NOCF','Embroidery # 45','Check Out','Embroidery','NOC'),
-(36498,'EM046NOCS','Embroidery # 46','Check In','Embroidery','NOC'),
-(36514,'EM046NOCF','Embroidery # 46','Check Out','Embroidery','NOC'),
-(36499,'EM047NOCS','Embroidery # 47','Check In','Embroidery','NOC'),
-(36515,'EM047NOCF','Embroidery # 47','Check Out','Embroidery','NOC'),
-(36500,'EM048NOCS','Embroidery # 48','Check In','Embroidery','NOC'),
-(36516,'EM048NOCF','Embroidery # 48','Check Out','Embroidery','NOC')
+(36484,'EM051S','Embroidery # 51','Check In','Embroidery','DIA'),
+(36485,'EM051F','Embroidery # 51','Check Out','Embroidery','DIA'),
+(36497,'EM052S','Embroidery # 52','Check In','Embroidery','DIA'),
+(36513,'EM052F','Embroidery # 52','Check Out','Embroidery','DIA'),
+(36498,'EM051NOCS','Embroidery # 51','Check In','Embroidery','NOC'),
+(36514,'EM051NOCF','Embroidery # 51','Check Out','Embroidery','NOC'),
+(36499,'EM052NOCS','Embroidery # 52','Check In','Embroidery','NOC'),
+(36515,'EM052NOCF','Embroidery # 52','Check Out','Embroidery','NOC'),
+(36500,'EM051TAS','Embroidery # 51','Check In','Embroidery','TA'),
+(36516,'EM051TAF','Embroidery # 51','Check Out','Embroidery','TA'),
+(36484,'EM052TAS','Embroidery # 52','Check In','Embroidery','TA'),
+(36485,'EM052TAF','Embroidery # 52','Check Out','Embroidery','TA'),
+(36497,'EM051TBS','Embroidery # 51','Check In','Embroidery','TB'),
+(36513,'EM051TBF','Embroidery # 51','Check Out','Embroidery','TB'),
+(36498,'EM052TBS','Embroidery # 52','Check In','Embroidery','TB'),
+(36514,'EM052TBF','Embroidery # 52','Check Out','Embroidery','TB'),
+(36499,'EM051TCS','Embroidery # 51','Check In','Embroidery','TC'),
+(36515,'EM051TCF','Embroidery # 51','Check Out','Embroidery','TC'),
+(36500,'EM052TCS','Embroidery # 52','Check In','Embroidery','TC'),
+(36516,'EM052TCF','Embroidery # 52','Check Out','Embroidery','TC')
 -- (36501,'EM06TCS','Embroidery # 06','Check In','Embroidery','TC'),
 -- (36517,'EM06TCF','Embroidery # 06','Check Out','Embroidery','TC'),
 -- (36502,'EM07TCS','Embroidery # 07','Check In','Embroidery','TC'),
@@ -291,7 +291,7 @@ VALUES
 -- (36930,'SP Group 24 NOCS','SP Group 24','Check In','Screen Print','NOC'),
 -- (36954,'SP Group 24 NOCF','SP Group 24','Check Out','Screen Print','NOC')
 
-INSERT INTO [LCA].[dbo].[Addresses]
+-- INSERT INTO [LCA].[dbo].[Addresses]
 SELECT
 	   AD.[AddrCategoryID]
       ,AD.[OwnerID]

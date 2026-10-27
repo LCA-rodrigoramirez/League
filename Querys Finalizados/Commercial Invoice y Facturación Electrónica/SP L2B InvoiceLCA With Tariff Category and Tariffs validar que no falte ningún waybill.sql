@@ -38,7 +38,7 @@ BEGIN
     SELECT
          [ID]       = SCP.[ID]
         ,[Waybill]  = ISNULL(SCP.[Waybill], AF.[Waybill])
-        ,[ShipDate] = ISNULL(SCP.[ShipDate], AF.[ShipDate])
+        ,[ShipDate] = ISNULL(AF.[ShipDate], SCP.[ShipDate])
     INTO #TB_Prices
     FROM
     (
