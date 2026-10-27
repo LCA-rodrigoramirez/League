@@ -134,7 +134,7 @@ BEGIN
 
 -----------PRUEBA PARA CREAR CAJAS
     -- SET @process = 'create-boxes'
-    -- SET @data = '{"selectedOptions":[{"MO":"22858-FLOW-C588","ManufactureID":840933,"UsePONumber":"False"}]}'
+    -- SET @data = '{"selectedOptions":[{"MO":"25249-L905-609-441","ManufactureID":1062252,"UsePONumber":"False"}]}'
 
 -----------PRUEBA PARA CARGAR BINS CAJAS DE MO
     -- SET @process = 'boxes-list'
@@ -1161,6 +1161,7 @@ BEGIN
             DROP TABLE IF EXISTS #TB_PODetails_Containers
             DROP TABLE IF EXISTS #TB_MOCanPack
             DROP TABLE IF EXISTS #TB_MOs
+            DROP TABLE IF EXISTS #TB_PurchaseL2
 
             SELECT
                  [PO] = j.[PO]
@@ -1243,6 +1244,7 @@ BEGIN
                 ,[Flag_Final]           = CAST(NULL AS BIT)
                 ,[Error_Final]          = CAST(NULL AS VARCHAR(MAX))
                 ,[Flag_PackBox]         = CAST(NULL AS BIT)
+                ,[FlagL2Declaration]    = CAST(NULL AS BIT)
             INTO #TB_MO_Containers
             --SELECT *
             FROM #TB_MOs                                    AS TMO
@@ -1370,9 +1372,51 @@ BEGIN
                                     ,'')
             FROM #TB_MO_Containers AS TMC
 
+            -- ============================================================
+            -- FlagL2Declaration: la PO tiene un ReceiveSlip recibido (StatusID = 32) cuya
+            -- CustomDeclaration no coincide (o no existe) con el vendor de la PO, cuando la
+            -- PO es L2 Brands (BillToID -> Addresses.CompanyNumber LIKE '%L2 BRANDS%').
+            -- Escopeado a las PO del batch actual (#TempPOsContainers) por rendimiento.
+            -- ============================================================
+            SELECT
+                 PO.*
+                ,AD.CompanyNumber
+                ,AD.CompanyName
+            INTO #TB_PurchaseL2
+            FROM LCA.dbo.PurchaseOrders		AS PO WITH(NOLOCK)
+            INNER JOIN #TempPOsContainers	AS FPO WITH(NOLOCK) ON PO.PONumber = FPO.PO
+            INNER JOIN LCA.dbo.Addresses	AS AD WITH(NOLOCK) ON PO.BillToID = AD.AddressID
+            INNER JOIN LCA.dbo.PurchaseDetails		AS PD WITH(NOLOCK) ON PO.PurchaseID = PD.PurchaseID
+            INNER JOIN LCA.dbo.RawMaterials			AS RM WITH(NOLOCK) ON RM.RawMaterialID = PD.RawMaterialID
+            INNER JOIN LCA.dbo.ComponentLibrary		AS CL WITH(NOLOCK) ON RM.ComponentID = CL.ComponentID AND CL.ComponentCategoryID = 11
+            WHERE PO.BillToID IS NOT NULL AND AD.CompanyNumber LIKE '%L2 BRANDS%'
+
             UPDATE TMC SET
-                 [Flag_Final] = IIF(IsValid_PNRC = 0 OR IsValid_PNMO = 0 OR IsValid_PNST = 0,0,1)
-                ,[Error_Final] = CONCAT([Error_RC], Error_MO, Error_ST)
+                [FlagL2Declaration] = 1
+            FROM #TB_MO_Containers AS TMC
+            INNER JOIN
+            (
+                SELECT
+                     PO.PurchaseID
+                    ,PO.PONumber
+                FROM #TB_PurchaseL2					AS PO
+                LEFT JOIN  LCA.dbo.ReceiveSlips		AS RS WITH(NOLOCK) ON PO.PurchaseID = RS.PurchaseID
+                LEFT JOIN  LCA.dbo.CustomDeclarations	AS CD WITH(NOLOCK) ON RS.CustomDeclarationID = CD.CustomDeclarationID
+                LEFT JOIN  LCA.dbo.Addresses			AS AD WITH(NOLOCK) ON CD.DeclarationManufacturerID = AD.AddressID
+                WHERE (RS.StatusID = 32)
+                AND (AD.CompanyNumber IS NULL)
+                AND (CD.CustomDeclarationID IS NOT NULL)
+                GROUP BY
+                     PO.PurchaseID
+                    ,PO.PONumber
+            ) AS PL2 ON TMC.[PO] = PL2.[PONumber]
+
+            UPDATE TMC SET
+                 [Flag_Final] = IIF(IsValid_PNRC = 0 OR IsValid_PNMO = 0 OR IsValid_PNST = 0 OR FlagL2Declaration = 1,0,1)
+                ,[Error_Final] = CONCAT(
+                                      [Error_RC], Error_MO, Error_ST
+                                     ,IIF(FlagL2Declaration = 1, 'The PO has a Customs Declaration mismatch for L2 Brands, please verify the Declaration Manufacturer |', '')
+                                  )
             FROM #TB_MO_Containers AS TMC
 
             SELECT
@@ -1690,7 +1734,7 @@ BEGIN
                 ,[CanPack]          = CAST(NULL AS BIT)
                 ,[ErrorPack]        = CAST(NULL AS NVARCHAR(MAX))
             INTO #TB_DataFinal
-            --select *
+            --select ODT.*
             FROM #TempCreateBoxes AS TMB
             INNER JOIN [LCA].[dbo].[ManufactureOrders]  AS MO   WITH(NOLOCK) ON TMB.[ManufactureID] = MO.[ManufactureID]
             INNER JOIN [LCA].[dbo].[RawTransactions]    AS RT   WITH(NOLOCK) ON MO.[ManufactureID] = RT.[ManufactureID]
@@ -1701,7 +1745,7 @@ BEGIN
             LEFT  JOIN [LCA].[dbo].[OrderDetails]       AS ODT  WITH(NOLOCK) ON ODT.[OrderItemID] = OI.[OrderItemID] AND ODT.GarmentSize = case when (len(RMC.PartNumber) - len(replace(RMC.PartNumber, '-', ''))) / len('-')=2
 									then substring(RMC.PartNumber,charindex('-',RMC.PartNumber,charindex('-',RMC.PartNumber)+1)+1,5)
 								when (len(RMC.PartNumber) - len(replace(RMC.PartNumber, '-', ''))) / len('-')=3
-									then  substring( substring(RMC.PartNumber,charindex('-',RMC.PartNumber,charindex('-',RMC.PartNumber)+1)+1,6) , charindex('-', substring(RMC.PartNumber,charindex('-',RMC.PartNumber,charindex('-',RMC.PartNumber)+1)+1,5) )+1,5  )
+									then  substring( substring(RMC.PartNumber,charindex('-',RMC.PartNumber,charindex('-',RMC.PartNumber)+1)+1,7) , charindex('-', substring(RMC.PartNumber,charindex('-',RMC.PartNumber,charindex('-',RMC.PartNumber)+1)+1,5) )+1,5  )
 								else ''
 								end
             INNER JOIN [LCA].[dbo].[Styles]             AS ST   WITH(NOLOCK) ON OI.[StyleID] = ST.[StyleID]
