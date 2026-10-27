@@ -37,29 +37,29 @@ BEGIN
     -- SET @process = 'statement.actual'
     -- SET @data = ''
 
---     SET @process = 'download.reports'
---     SET @data = '{
---       "selectedOptions": [
--- 			{
--- 				"Container_Tracking": "810-42711653",
--- 				"DM": "3-3679",
--- 				"FlagDownload": true,
--- 				"ShipDate": "2026-07-20",
--- 				"Total": 53522.74,
--- 				"TypeShip": "Air",
--- 				"Waybills": "AIR-HW-20260720,AIR-APP-20260720"
--- 			},
--- 			{
--- 				"Container_Tracking": "SMLU851793 3",
--- 				"DM": "3-5796",
--- 				"FlagDownload": true,
--- 				"ShipDate": "2026-07-20",
--- 				"Total": 222754.66,
--- 				"TypeShip": "Container",
--- 				"Waybills": "APP-20260720,HW-20260720"
--- 			}
--- 		]
---    }'
+    -- SET @process = 'download.reports'
+    -- SET @data = '{
+    --         "selectedOptions":[
+    --             {
+    --                 "DM":"3-4984",
+    --                 "Container_Tracking":"810-42712390",
+    --                 "Waybills":"AIR-BND-20260923-2,AIR-HW-20260923-2,AIR-APP-20260923-2",
+    --                 "TypeShip":"Air",
+    --                 "ShipDate":"2026-09-23",
+    --                 "Total":101603.26,
+    --                 "FlagDownload":true
+    --             },
+    --             {
+    --                 "DM":"3-4984",
+    --                 "Container_Tracking":"SALE-FABRIC202609225Y",
+    --                 "Waybills":"SALE-FABRIC202609225Y",
+    --                 "TypeShip":"Fabric",
+    --                 "ShipDate":"2026-09-23",
+    --                 "Total":237.34,
+    --                 "FlagDownload":true
+    --             }
+    --         ]
+    --     }'
 
 
     BEGIN TRY
@@ -959,7 +959,7 @@ BEGIN
                         SELECT
                              AS_TB.[SheetName]
                             ,AS_TB.[DM]
-                            ,AS_TB.[Container_Tracking]
+                            ,(SELECT TOP 1 Container_Tracking FROM #TB_ALL_SHIPMENTS AS ALL_S WHERE ALL_S.[DM] = AS_TB.[DM]) AS [Container_Tracking]
                             ,(SELECT TOP 1 Waybill FROM #TB_ALL_SHIPMENTS AS ALL_S WHERE ALL_S.[DM] = AS_TB.[DM]) AS [Waybill]
                             -- ,SBI.[WayBill]
                             -- ,SBI.[ContainerNumber]
@@ -1010,7 +1010,7 @@ BEGIN
                         SELECT
                              AS_TB.[SheetName]
                             ,AS_TB.[DM]
-                            ,AS_TB.[Container_Tracking]
+                            ,(SELECT TOP 1 Container_Tracking FROM #TB_ALL_SHIPMENTS AS ALL_S WHERE ALL_S.[DM] = AS_TB.[DM]) AS [Container_Tracking]
                             ,(SELECT TOP 1 Waybill FROM #TB_ALL_SHIPMENTS AS ALL_S WHERE ALL_S.[DM] = AS_TB.[DM]) AS [Waybill]
                             -- ,SBI.[WayBill]
                             -- ,SBI.[ContainerNumber]
