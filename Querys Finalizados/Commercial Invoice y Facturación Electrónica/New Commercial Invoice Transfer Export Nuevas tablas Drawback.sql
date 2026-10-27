@@ -31,6 +31,7 @@ while @@Fetch_status=0
 -- delete from AppsLCA.dbo.Import_Export_DeclarationExport where WayBill =@WayBill
 delete from [192.168.1.93].appslca.dbo.CI_Import_Export_CommercialInvoice_Drawback where WayBill =@WayBill
 delete from [192.168.1.93].AppsLCA.dbo.CI_Import_Export_DeclarationExport_Drawback where WayBill =@WayBill
+delete from [192.168.1.93].AppsLCA.dbo.CI_Import_Export_CertificationStyle_Drawback where WayBill =@WayBill
 
  update [AppsLCA].[dbo].[ImportExport_CommercialInvoice_Status_Drawback] set [Status] = 'Executing', Executing_Date=getdate() 
  	where waybill =@WayBill
@@ -50,11 +51,66 @@ DROP TABLE IF EXISTS #TB_COMPOSITION
 DROP TABLE IF EXISTS #Positions
 DROP TABLE IF EXISTS #Extracted
 DROP TABLE IF EXISTS #Cleaned
+DROP TABLE IF EXISTS #CS
+DROP TABLE IF EXISTS #TB_Certification
+DROP TABLE IF EXISTS #TB_Transfer_Kardex_For_RO_ID
 
-SELECT *
+-- SELECT *
+-- INTO #TB_Transfer_Kardex
+-- FROM [AppsLCA].[dbo].[TB_Transfer_Kardex_Duty] WITH(NOLOCK)
+-- WHERE Waybill = @WayBill
+
+SELECT
+     K.IDExport
+    ,K.IDImport
+    ,K.IDKardex
+    ,QtyExport  = K.QtyExport
+    ,k.RO_ID
+INTO #TB_Transfer_Kardex_For_RO_ID
+FROM [AppsLCA].[dbo].[TB_Transfer_Kardex_Duty] AS K WITH(NOLOCK)
+WHERE K.Waybill = @WayBill
+
+
+;WITH CTE_Import_Distinct AS (
+    SELECT
+         I.ManufactureID
+        ,I.IM5
+        ,ID= MAX(I.ID)
+    FROM [AppsLCA].[dbo].[TB_Transfer_Import_Duty] AS I WITH(NOLOCK)
+    INNER JOIN #TB_Transfer_Kardex_For_RO_ID AS K ON K.RO_ID = I.ManufactureID
+    GROUP BY
+     I.ManufactureID
+        ,I.IM5
+),
+CTE_Proporcion AS (
+    SELECT
+         K.IDExport
+        ,K.IDImport
+        ,K.IDKardex
+        ,QtyExport      = K.QtyExport
+        ,K.RO_ID
+        ,I.IM5
+        ,I.ID
+        ,Cnt = COUNT(I.ID) OVER (PARTITION BY K.IDKardex)
+        ,RN  = ROW_NUMBER()  OVER (PARTITION BY K.IDKardex ORDER BY I.ID)
+    FROM #TB_Transfer_Kardex_For_RO_ID  AS K
+    LEFT JOIN CTE_Import_Distinct AS I ON K.RO_ID = I.ManufactureID
+)
+SELECT
+     IDExport
+    ,IDImport   = CTE.ID
+    ,IDKardex
+    ,QtyExport          = CAST( (QtyExport / Cnt) + CASE
+                            WHEN RN <= QtyExport % Cnt THEN 1 ELSE 0 END AS INT)
+    ,QtyExport_Original = QtyExport
+    ,CTE.RO_ID
+    ,IM5
+	,WeightExport		= CAST( (AF.Gross_Weight_kgs / Cnt)  AS decimal(18,4))
 INTO #TB_Transfer_Kardex
-FROM [AppsLCA].[dbo].[TB_Transfer_Kardex_Duty] WITH(NOLOCK)
-WHERE Waybill = @WayBill
+FROM CTE_Proporcion AS CTE
+LEFT JOIN AppsLCA.dbo.ImportExport_AnexoFacturacion AS AF WITH(NOLOCK) ON AF.ID = CTE.IDExport
+WHERE CAST( (QtyExport / Cnt) + CASE
+                            WHEN RN <= QtyExport % Cnt THEN 1 ELSE 0 END AS INT) > 0
 
 SELECT *
 INTO #TB_ContentFabric
@@ -80,6 +136,7 @@ SELECT
     [ManufactureID]         = B.ManufactureId
     ,[MO]                   = B.MO
     ,[Manufacturer]         = B.Manufacturer
+    ,[ManufacturerID]       = B.ManufacturerID
     ,[Proportion]           = B.Proportion
     ,[CountryOfOrigin]      = B.CountryOfOrigin
     ,[TariffCategory]       = B.TariffCategory
@@ -122,6 +179,7 @@ AND TI.DepartureDate IS NULL
 		,[GroupType]       		 	= 	CAST(NULL AS VARCHAR(100))
 		,[GarmentType]     		 	= 	CAST(NULL AS VARCHAR(100))
 		,[InvoicingGroupKelly]     	= 	CAST(NULL AS VARCHAR(200))
+		,[InvoicingGroupLine]     	= 	CAST(NULL AS VARCHAR(200))
 		,[ManufacturerGroupKelly]   = 	CAST(NULL AS VARCHAR(200))
 		,[LineGroupKelly]   		= 	CAST(NULL AS INT)
 		,[TypeData]					=	'CommercialInvoice'
@@ -183,7 +241,8 @@ AND TI.DepartureDate IS NULL
 		,[InvoicingDescription]		=	WB99.[InvoicingDescription]		
 		,[GrossWeightKGSXUnits]		=	WB99.[GrossWeightKGSXUnits]	
 		,[Quantity]					=	WB99.[Quantity]				
-		,[Manufacturer]				=	WB99.[Manufacturer]			
+		,[Manufacturer]				=	WB99.[Manufacturer]
+		,[ManufacturerID]			=	WB99.[ManufacturerID]
 		,[CountryOfOrigin]			=	WB99.[CountryOfOrigin]		
 		,[ProductDivision]			=	WB99.[ProductDivision]		
 		,[US_HTSCode2]				=	WB99.[US_HTSCode2]			
@@ -291,6 +350,7 @@ AND TI.DepartureDate IS NULL
 												ELSE SB.Qty
 											END
 			,[Manufacturer]				=	COALESCE(SB.Manufacturer, TB_MO_02.Manufacturer,TB_MO_2.Manufacturer)
+			,[ManufacturerID]			= 	CAST(NULL AS INT)
 			,[CountryOfOrigin]			=	COALESCE(SB.CountryOfOrigin, TB_MO_02.CountryOfOrigin,TB_MO_2.CountryOfOrigin)
 			,[ProductDivision]			=	ST.Comments9
 			,[US_HTSCode2]				=	case 
@@ -359,7 +419,7 @@ AND TI.DepartureDate IS NULL
 														on RW.ComponentID = CL.ComponentID and CL.ComponentCategoryID=11
 													left outer join lca.dbo.DropDownValues DRD with (nolock)
 														on RW.HTSCodeID = DRD.DropDownValueID
-													where Cl.ComponentName is not null and Col.ColorName is not null
+													where Cl.ComponentName is not null and Col.ColorName is not null and RW.HTSCodeID is not null
 												) abc123 where Cuenta=1
 								) fgh
 						) lmn	on SB.StyleNumber = lmn.Style and SB.StyleColor=lmn.Color
@@ -408,6 +468,7 @@ AND TI.DepartureDate IS NULL
 
 		left outer join 
 				(select distinct ManufactureId, CountryOfOrigin , Manufacturer, TariffCategory,Category
+				,ROW_NUMBER() OVER(PARTITION BY ManufactureID ORDER BY ManufactureID, Consumption desc) as cuenta2
 					from 
 						(	Select * from (
 											select *,row_number() over (partition by Manufactureid order by Manufactureid, consumption desc ) as Cuenta
@@ -426,7 +487,7 @@ AND TI.DepartureDate IS NULL
 						) TB_MO_1
 					--where TB_MO_1.ncuenta=1
 				) TB_MO_2
-				ON SB.ManufactureID = TB_MO_2.ManufactureID 
+				ON SB.ManufactureID = TB_MO_2.ManufactureID and cuenta2 = 1
 
 			LEFT JOIN #TB_Transfer_Kardex AS TK ON SB.ID = TK.IDExport
 
@@ -444,6 +505,7 @@ AND TI.DepartureDate IS NULL
 		,[GroupType]       		 	= 	CAST(NULL AS VARCHAR(100))
 		,[GarmentType]     		 	= 	CAST(NULL AS VARCHAR(100))
 		,[InvoicingGroupKelly]     	= 	CAST(NULL AS VARCHAR(200))
+		,[InvoicingGroupLine]     	= 	CAST(NULL AS VARCHAR(200))
 		,[ManufacturerGroupKelly]   = 	CAST(NULL AS VARCHAR(200))
 		,[LineGroupKelly]   		= 	CAST(NULL AS INT)
 		,[TypeData]					=	'DeclarationExport'
@@ -505,7 +567,8 @@ AND TI.DepartureDate IS NULL
 		,[InvoicingDescription]		=	WB99.[InvoicingDescription]		
 		,[GrossWeightKGSXUnits]		=	WB99.[GrossWeightKGSXUnits]	
 		,[Quantity]					=	WB99.[Quantity]				
-		,[Manufacturer]				=	WB99.[Manufacturer]			
+		,[Manufacturer]				=	WB99.[Manufacturer]
+		,[ManufacturerID]			=	WB99.[ManufacturerID]
 		,[CountryOfOrigin]			=	WB99.[CountryOfOrigin]		
 		,[ProductDivision]			=	WB99.[ProductDivision]		
 		,[US_HTSCode2]				=	WB99.[US_HTSCode2]			
@@ -598,6 +661,7 @@ AND TI.DepartureDate IS NULL
 			,[GrossWeightKGSXUnits]		=	ROUND(SB.[Gross_Weight_kgs],3)
 			,[Quantity]					=	TK.QtyExport									
 			,[Manufacturer]				=	COALESCE(TI.Manufacturer, TB_MO_02.Manufacturer,TB_MO_2.Manufacturer)
+			,[ManufacturerID]			= 	CAST(NULL AS INT)
 			,[CountryOfOrigin]			=	COALESCE(TI.CountryOfOriginName, TB_MO_02.CountryOfOrigin,TB_MO_2.CountryOfOrigin)
 			,[ProductDivision]			=	ST.Comments9 
 			,[US_HTSCode2]				=	case 
@@ -679,7 +743,7 @@ AND TI.DepartureDate IS NULL
 														on RW.ComponentID = CL.ComponentID and CL.ComponentCategoryID=11
 													left outer join lca.dbo.DropDownValues DRD with (nolock)
 														on RW.HTSCodeID = DRD.DropDownValueID
-													where Cl.ComponentName is not null and Col.ColorName is not null
+													where Cl.ComponentName is not null and Col.ColorName is not null and RW.HTSCodeID is not null
 												) abc123 where Cuenta=1
 								) fgh
 						) lmn	on TE.StyleNumber = lmn.Style and TE.StyleColor=lmn.Color
@@ -728,6 +792,7 @@ AND TI.DepartureDate IS NULL
 
 		left outer join 
 				(select distinct ManufactureId, CountryOfOrigin , Manufacturer, TariffCategory,Category
+				,ROW_NUMBER() OVER(PARTITION BY ManufactureID ORDER BY ManufactureID, Consumption desc) as cuenta2
 					from 
 						(	Select * from (
 											select *,row_number() over (partition by Manufactureid order by Manufactureid, consumption desc ) as Cuenta
@@ -746,7 +811,7 @@ AND TI.DepartureDate IS NULL
 						) TB_MO_1
 					--where TB_MO_1.ncuenta=1
 				) TB_MO_2
-		ON TE.ManufactureID = TB_MO_2.ManufactureID 
+		ON TE.ManufactureID = TB_MO_2.ManufactureID AND cuenta2 = 1
 	) WB99
 	WHERE Quantity > 0
 
@@ -875,6 +940,122 @@ INNER JOIN #TB_Transfer AS TR ON CI.FormattedBoxNumber = TR.FormattedBoxNumber
 			FROM #TB_Transfer  AS S
 			INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND F.RTariffCategory = 1 
 			WHERE S.TariffCategory IS NULL
+
+	------- UPDATE MANUFACTURERID DE DATA CI DESDE FAMO SUMMARY (solo donde vino NULL) --------
+		----option 1: RO_ID + Style + Color + Size
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key1] = F.[Key1] AND F.Proportion = 1 AND F.RTariffCategoryKey1 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+		----option 2: RO_ID + Style + Color
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key2] = F.[Key2] AND F.Proportion = 1 AND F.RTariffCategoryKey2 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+		----option 3: RO_ID + Style
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key3] = F.[Key3] AND F.Proportion = 1 AND F.RTariffCategoryKey3 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+		----option 5: RO_ID
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key1] = F.[Key1] AND F.Proportion = 1 AND F.RTariffCategory = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+
+		----option 1: ManufactureID + Style + Color + Size
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND S.[Key1] = F.[Key1] AND F.Proportion = 1 AND F.RTariffCategoryKey1 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
+
+		----option 2: ManufactureID + Style + Color
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND S.[Key2] = F.[Key2] AND F.Proportion = 1 AND F.RTariffCategoryKey2 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
+
+		----option 3: ManufactureID + Style
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND S.[Key3] = F.[Key3] AND F.Proportion = 1 AND F.RTariffCategoryKey3 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
+
+		----option 5: ManufactureID
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_DataCI  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND F.RTariffCategory = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
+
+	------- UPDATE MANUFACTURERID DE DATA TRANSFER DESDE FAMO SUMMARY (solo donde vino NULL) --------
+		----option 1: RO_ID + Style + Color + Size
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key1] = F.[Key1] AND F.Proportion = 1 AND F.RTariffCategoryKey1 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+		----option 2: RO_ID + Style + Color
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key2] = F.[Key2] AND F.Proportion = 1 AND F.RTariffCategoryKey2 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+		----option 3: RO_ID + Style
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key3] = F.[Key3] AND F.Proportion = 1 AND F.RTariffCategoryKey3 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+		----option 5: RO_ID
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.RO_ID = F.ManufactureID    AND S.[Key1] = F.[Key1] AND F.Proportion = 1 AND F.RTariffCategory = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.RO_ID IS NOT NULL AND S.ManufacturerID IS NULL
+
+
+		----option 1: ManufactureID + Style + Color + Size
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND S.[Key1] = F.[Key1] AND F.Proportion = 1 AND F.RTariffCategoryKey1 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
+
+		----option 2: ManufactureID + Style + Color
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND S.[Key2] = F.[Key2] AND F.Proportion = 1 AND F.RTariffCategoryKey2 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
+
+		----option 3: ManufactureID + Style
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND S.[Key3] = F.[Key3] AND F.Proportion = 1 AND F.RTariffCategoryKey3 = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
+
+		----option 5: ManufactureID
+		UPDATE S SET
+			[ManufacturerID] = F.ManufacturerID
+		FROM #TB_Transfer  AS S
+		INNER JOIN #TB_FAMO_SUMMARY     AS F ON S.ManufactureID = F.ManufactureID    AND F.RTariffCategory = 1 AND S.Manufacturer = F.Manufacturer
+		WHERE S.ManufacturerID IS NULL
 
 	------- UPDATE DE CAMPOS QUE DEPENDEN DEL TARIFF CATEGORY ----------
 		UPDATE S SET
@@ -1077,31 +1258,55 @@ UPDATE #TB_Data_All	SET
 								  END
 	,[ManufacturerGroupKelly] 	= CONCAT([Manufacturer], '/', [CountryOfOrigin])
 
+UPDATE #TB_Data_All	SET
+	[InvoicingGroupLine] = IIF(ProductDivision <> 'Headwear', [InvoicingGroupKelly], '')
+
 UPDATE TDA SET
 	[LineGroupKelly] = TDA2.[Line]
 FROM #TB_Data_All AS TDA
 LEFT JOIN
 (
 	SELECT
-		
-		-- [R_Order] = CI.[R]  -- SOLO PARA ORDEN GLOBAL, NO ES Line
-		 [Line] = ROW_NUMBER() OVER(PARTITION BY CI.[DocumentID]
-									ORDER BY CI.[Orden])  -- <-- AQUI ORDER = correlativo interno
-		, [DocumentID]           	= CI.[DocumentID]  
-		, [InvoicingDescription] 	= CI.[InvoicingGroupKelly]            
-		, [US_HTSCode]           	= COALESCE(CI.[US_HTSCode2],CI.[US_HTSCode])    
-		, [ManufacturerGroupKelly]  = CI.ManufacturerGroupKelly
-		, [Orden]                	= CI.[Orden]
-	FROM #TB_Data_All as ci
-	WHERE Waybill = @WayBill
-	GROUP BY  
-                CI.[DocumentID]
-                , CI.[InvoicingGroupKelly]
-                , COALESCE(CI.[US_HTSCode2],CI.[US_HTSCode]) 
-                , CI.[ManufacturerGroupKelly]
-                , CI.[Orden]
+	*
+	,[Line]					= ROW_NUMBER() OVER(PARTITION BY A.[DocumentID] ORDER BY A.[Ord])
+	FROM
+	(
+		SELECT
+				[Ord]						= ROW_NUMBER() OVER(PARTITION BY CI.[DocumentID] ORDER BY CI.[Orden],  CI.[ManufacturerGroupKelly])
+				, [DocumentID]           	= CI.[DocumentID]
+				, [InvoicingDescription] 	= CI.[InvoicingGroupLine]
+				, [US_HTSCode]           	= COALESCE(CI.[US_HTSCode2],CI.[US_HTSCode])
+				, [ManufacturerGroupKelly]  = CI.ManufacturerGroupKelly
+				, [Orden]                	= CI.[Orden]
+		FROM #TB_Data_All AS CI WITH(NOLOCK)
+		WHERE  ProductDivision = 'Headwear'
+		GROUP BY
+						CI.[DocumentID]
+						, COALESCE(CI.[US_HTSCode2],CI.[US_HTSCode])
+						, CI.[InvoicingGroupLine]
+						, CI.[ManufacturerGroupKelly]
+						, CI.[Orden]
 
-) AS TDA2 ON TDA.InvoicingGroupKelly = TDA2.InvoicingDescription
+		UNION ALL
+
+		SELECT
+				[Ord]						= ROW_NUMBER() OVER(PARTITION BY CI.[DocumentID] ORDER BY CI.[Orden])
+				, [DocumentID]           	= CI.[DocumentID]
+				, [InvoicingDescription] 	= CI.[InvoicingGroupLine]
+				, [US_HTSCode]           	= COALESCE(CI.[US_HTSCode2],CI.[US_HTSCode])
+				, [ManufacturerGroupKelly]  = CI.ManufacturerGroupKelly
+				, [Orden]                	= CI.[Orden]
+		FROM #TB_Data_All AS CI WITH(NOLOCK)
+		WHERE  ProductDivision <> 'Headwear'
+		GROUP BY
+						CI.[DocumentID]
+						, CI.[InvoicingGroupLine]
+						, COALESCE(CI.[US_HTSCode2],CI.[US_HTSCode])
+						, CI.[ManufacturerGroupKelly]
+						, CI.[Orden]
+	) AS A
+
+) AS TDA2 ON TDA.InvoicingGroupLine = TDA2.InvoicingDescription
 		 AND TDA.DocumentID = TDA2.DocumentID
 		 AND COALESCE(TDA.[US_HTSCode2],TDA.[US_HTSCode])    = TDA2.US_HTSCode
 		 AND TDA.ManufacturerGroupKelly = TDA2.ManufacturerGroupKelly
@@ -1399,7 +1604,131 @@ BEGIN
 		,[InvoicingDescription]
 		,[Manufacturer]
 END
-	
+
+	------------------------------------------- STYLE CERTIFICATION -------------------------------------
+		-- CertificationStylesID se materializa una sola vez en local para no pegarle al linked server
+        -- fila por fila dentro del UPDATE.
+        SELECT
+             [StyleID], [StyleNumber], [StyleColorID], [VendorName], [FabricConstruction], [AddressID]
+            ,[IdVersion], [NumeroIntertek], [CertifyID]
+        INTO #CS
+        FROM [192.168.1.93].AppsLCA.dbo.CertificationStylesID WITH(NOLOCK)
+		WHERE [IdVersion] IS NOT NULL
+
+        -- Correlativo DocumentID: AAAAMM + secuencial de 4 dígitos, uno solo por waybill.
+        -- El secuencial continúa desde el máximo ya guardado en la tabla Drawback para el mismo año-mes;
+        -- si no hay filas de ese año-mes todavía, arranca en 1.
+        DECLARE @DocumentYYYYMM VARCHAR(6)
+        DECLARE @NextSeq        INT
+        DECLARE @DocumentID     VARCHAR(20)
+
+        SET @DocumentYYYYMM = FORMAT(GETDATE(), 'yyyyMM')
+        SET @NextSeq = NULL
+
+        SELECT @NextSeq = MAX(CAST(RIGHT([DocumentID], 4) AS INT)) + 1
+        FROM [192.168.1.93].AppsLCA.dbo.CI_Import_Export_CertificationStyle_Drawback WITH(NOLOCK)
+        WHERE LEFT([DocumentID], 6) = @DocumentYYYYMM
+
+        SET @NextSeq = ISNULL(@NextSeq, 1)
+
+        SET @DocumentID = @DocumentYYYYMM + RIGHT('0000' + CAST(@NextSeq AS VARCHAR(4)), 4)
+
+        SELECT
+             [StyleNumber]              = CI.[StyleNumber]
+			,[StyleExport]				= ST.[StyleNumber]
+			,[StyleID]					= OI.[StyleID]
+            ,[IDVersion]                = CAST(NULL AS VARCHAR(200))
+            ,[CertifyID]                = CAST(NULL AS VARCHAR(200))
+            ,[FabricConstruction]       = CAST(NULL AS VARCHAR(200))
+			,[InvoicingDescription]		= CI.[InvoicingDescription]
+            ,[Manufacturer]             = CI.[Manufacturer]
+            ,[ManufacturerID]           = CI.[ManufacturerID]
+            ,[IDExport]                 = CI.[IDExport]
+            ,[CI_DocumentID]            = CI.[DocumentID]
+            ,[DocumentID]               = @DocumentID
+        INTO #TB_Certification
+        FROM #TB_DataCI						 AS CI
+        INNER JOIN LCA.dbo.ManufactureOrders AS MO WITH(NOLOCK) ON CI.[ManufactureID] 	= MO.[ManufactureID] AND CI.[ProductDivision] <> 'Headwear'
+        INNER JOIN LCA.dbo.OrderItems        AS OI WITH(NOLOCK) ON OI.[OrderItemID]     = MO.[FirstOrderItemID]
+		INNER JOIN LCA.dbo.Styles			 AS ST WITH(NOLOCK) ON OI.[StyleID] 		= ST.[StyleID]
+        GROUP BY
+             CI.[StyleNumber]
+			,ST.[StyleNumber]
+			,OI.[StyleID]
+            ,CI.[Manufacturer]
+            ,CI.[ManufacturerID]
+            ,CI.[IDExport]
+			,CI.[InvoicingDescription]
+            ,CI.[DocumentID]
+
+        UNION ALL
+
+        SELECT
+             [StyleNumber]              = CI.[StyleNumber]
+			,[StyleExport]				= ST.[StyleNumber]
+			,[StyleID]					= OI.[StyleID]
+            ,[IDVersion]                = CAST(NULL AS VARCHAR(200))
+            ,[CertifyID]                = CAST(NULL AS VARCHAR(200))
+            ,[FabricConstruction]       = CAST(NULL AS VARCHAR(200))
+			,[InvoicingDescription]		= CI.[InvoicingDescription]
+            ,[Manufacturer]             = CI.[Manufacturer]
+            ,[ManufacturerID]           = CI.[ManufacturerID]
+            ,[IDExport]                 = CI.[IDExport]
+            ,[CI_DocumentID]            = CI.[DocumentID]
+            ,[DocumentID]               = @DocumentID
+        FROM #TB_Transfer AS CI WITH(NOLOCK)
+        INNER JOIN LCA.dbo.ManufactureOrders AS MO WITH(NOLOCK) ON CI.[ManufactureID]   = MO.[ManufactureID] AND CI.[ProductDivision] <> 'Headwear'
+        INNER JOIN LCA.dbo.OrderItems        AS OI WITH(NOLOCK) ON OI.[OrderItemID]     = MO.[FirstOrderItemID]
+		INNER JOIN LCA.dbo.Styles			 AS ST WITH(NOLOCK) ON OI.[StyleID] 		= ST.[StyleID]
+        GROUP BY
+             CI.[StyleNumber]
+			,ST.[StyleNumber]
+			,OI.[StyleID]
+            ,CI.[Manufacturer]
+            ,CI.[ManufacturerID]
+            ,CI.[IDExport]
+			,CI.[InvoicingDescription]
+            ,CI.[DocumentID]
+
+        -- Llena los datos de certificación desde #CS, relacionando por StyleNumber + ManufacturerID (CS.AddressID).
+        UPDATE TC SET
+             [IDVersion]          = CS.[IdVersion]
+            ,[CertifyID]          = CS.[CertifyID]
+            ,[FabricConstruction] = CS.[FabricConstruction]
+        FROM #TB_Certification AS TC
+        INNER JOIN #CS AS CS ON TC.[StyleNumber] = CS.[StyleNumber]
+                             AND TC.[ManufacturerID] = CS.[AddressID]
+							 AND TC.[InvoicingDescription] LIKE '%' + CS.[FabricConstruction] + '%'
+
+        UPDATE TC SET
+             [IDVersion]          = CS.[IdVersion]
+            ,[CertifyID]          = CS.[CertifyID]
+            ,[FabricConstruction] = CS.[FabricConstruction]
+        FROM #TB_Certification AS TC
+        INNER JOIN #CS AS CS ON TC.[StyleNumber] = CS.[StyleNumber]
+                             AND TC.[ManufacturerID] = CS.[AddressID]
+		WHERE (TC.[IDVersion] IS NULL AND TC.[CertifyID] IS NULL AND TC.[FabricConstruction] IS NULL)
+
+		UPDATE TC SET
+			[FabricConstruction] = [InvoicingDescription]
+		FROM #TB_Certification AS TC
+
+        INSERT INTO [192.168.1.93].AppsLCA.dbo.CI_Import_Export_CertificationStyle_Drawback
+            ([DocumentID], [IDExport], [CI_DocumentID], [StyleNumber], [StyleID], [IDVersion], [CertifyID], [FabricConstruction], [Manufacturer], [Waybill])
+        SELECT
+             [DocumentID]
+            ,[IDExport]
+            ,[CI_DocumentID]
+            ,[StyleNumber]
+            ,[StyleID]
+            ,[IDVersion]
+            ,[CertifyID]
+            ,[FabricConstruction]
+            ,[Manufacturer]
+            ,@WayBill
+        FROM #TB_Certification
+	------------------------------------------- STYLE CERTIFICATION -------------------------------------
+
 update [AppsLCA].[dbo].[ImportExport_CommercialInvoice_Status_Drawback] set [Status] = 'Finished', Finished_Date=getdate() 
 	where waybill =@WayBill
 	
