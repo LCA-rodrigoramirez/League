@@ -42,33 +42,28 @@ BEGIN
     -- }'
 
     -----------PRUEBA PARA GUARDAR ITEMS
+    
 --     SET @process = 'save-items'
 --     SET @data = '{
---       "selectedItems":{
---          "BalanceBoxes":[
-
---          ],
---          "Category":"Fabric",
---          "CodEmpleado":"02889",
---          "CompleteBoxes":[
---             {
---                "Bin":"HE-CDN",
---                "DyeLot":"158449",
---                "HTSCode":"6006320000",
---                "IM":"5-2121",
---                "Item":4,
---                "LBS":48.25,
---                "Ordered":4800,
---                "PartNumber":"KI70WH095-408",
---                "PO":"LCA24039",
---                "Received":0,
---                "RollNum":"7672699",
---                "YDS":109.17
---             }
---          ],
---          "Warehouse":"Warehouse"
---       }
---    }'
+--     "selectedItems": {
+--       "Warehouse": "Warehouse",
+--       "CodEmpleado": "01514",
+--       "Category": "Contracts",
+--       "CompleteBoxes": [
+--         {
+--           "PO": "LCA23112",
+--           "Item": 1,
+--           "PartNumber": "QU230-643-S",
+--           "Ordered": 1500,
+--           "Received": 1248,
+--           "HTSCode": "6110200000",
+--           "Bin": "CDN",
+--           "QtyCompleteBoxes": 24,
+--           "BoxWeight": 1.04
+--         }
+--       ]
+--     }
+--   }'
 
 
     -----------PRUEBA PARA GENERAR CSV PARTICIONADO
@@ -512,6 +507,7 @@ BEGIN
                 ,BoxWeight     DECIMAL(10,4)   '$.BoxWeight'
             ) AS j;
 
+
             UPDATE TCB SET
                  [MaxBoxID]      = COALESCE(BC.[IDCaja], 0) + TCB.[R]
                 ,[ContainerCode] = TCB.[PO] + '/' + RIGHT('00000' + CAST(COALESCE(BC.[IDCaja], 0) + TCB.[R] AS VARCHAR(5)), 5)
@@ -519,7 +515,7 @@ BEGIN
             LEFT JOIN
             (
                 SELECT
-                     [R]        = ROW_NUMBER() OVER(ORDER BY MB.[IDCaja] DESC)
+                     [R]        = ROW_NUMBER() OVER(PARTITION BY PO ORDER BY MB.[IDCaja] DESC)
                     ,[IDCaja]   = MB.[IDCaja]
                     ,[PO]       = MB.[PO]
                 FROM

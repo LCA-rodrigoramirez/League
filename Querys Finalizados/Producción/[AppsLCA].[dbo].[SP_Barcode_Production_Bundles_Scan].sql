@@ -5,26 +5,26 @@ GO
 SET QUOTED_IDENTIFIER ON
 GO
 
--- ALTER PROCEDURE [dbo].[SP_Barcode_Production_Bundles_Scan]
--- 	 @PPBU		VARCHAR(MAX)
--- 	,@PPAD		VARCHAR(MAX)
--- 	,@Scanner	VARCHAR(10)
--- 	,@IsPartial BIT
--- 	,@Qty		INT
--- AS
+ALTER PROCEDURE [dbo].[SP_Barcode_Production_Bundles_Scan]
+	 @PPBU		VARCHAR(MAX)
+	,@PPAD		VARCHAR(MAX)
+	,@Scanner	VARCHAR(10)
+	,@IsPartial BIT
+	,@Qty		INT
+AS
 SET NOCOUNT ON
 BEGIN
-		DECLARE @PPBU AS VARCHAR(MAX)
+		-- DECLARE @PPBU AS VARCHAR(MAX)
 		----SET @PPBU = 'PPTK21577181'
-		SET @PPBU = 'PPBU12935172'
-		DECLARE @PPAD AS VARCHAR(MAX)
+		-- SET @PPBU = 'PPBU12935172'
+		-- DECLARE @PPAD AS VARCHAR(MAX)
 		--SET @PPAD = 'PPAD46279'
-		SET @PPAD = 'PPAD43794'
-		DECLARE @Scanner AS VARCHAR(10)
-		SET @Scanner = '1'
-		DECLARE @IsPartial AS BIT
-		SET @IsPartial = 0
-		DECLARE @Qty AS INT;
+		-- SET @PPAD = 'PPAD43794'
+		-- DECLARE @Scanner AS VARCHAR(10)
+		-- SET @Scanner = '1'
+		-- DECLARE @IsPartial AS BIT
+		-- SET @IsPartial = 0
+		-- DECLARE @Qty AS INT;
 		--SET @Qty = 0;
 		DECLARE @MaxTime AS INT = 10
 		DECLARE @InitialTime AS DATETIME = GETDATE()
@@ -102,6 +102,34 @@ BEGIN
 		IF SUBSTRING(@PPBU,1,4) = 'PPBU'
 		BEGIN
 
+			SET @ManufactureID = (SELECT TOP 1 ManufactureID FROM LCA.dbo.Bundles WITH(NOLOCK) WHERE BundleID = @ID_PPBU)
+
+			--- VALIDACIÓN: ORDEN VOID (StatusID = 95) por MO.OrderID o por MO.FirstOrderItemID -> OrderItems.OrderID ---
+			IF EXISTS (
+				SELECT 1
+				FROM		LCA.dbo.ManufactureOrders	AS MO  WITH(NOLOCK)
+				LEFT JOIN	LCA.dbo.Orders				AS OD1 WITH(NOLOCK) ON MO.OrderID			= OD1.OrderID
+				LEFT JOIN	LCA.dbo.OrderItems			AS OI  WITH(NOLOCK) ON MO.FirstOrderItemID	= OI.OrderItemID
+				LEFT JOIN	LCA.dbo.Orders				AS OD2 WITH(NOLOCK) ON OI.OrderID			= OD2.OrderID
+				WHERE MO.ManufactureID = @ManufactureID
+				  AND (OD1.StatusID = 95 OR OD2.StatusID = 95)
+			)
+			BEGIN
+				SET @IsValid = 0
+				SET @msg = 'El Bulto '+@PPBU+', no se puede escanear porque la WO está Void'
+				SET @Component = '[Void]'
+				GOTO Respuesta
+			END
+
+			--- VALIDACIÓN: MO VOID (StatusID = 95) ---
+			IF EXISTS (SELECT 1 FROM LCA.dbo.ManufactureOrders WITH(NOLOCK) WHERE ManufactureID = @ManufactureID AND StatusID = 95)
+			BEGIN
+				SET @IsValid = 0
+				SET @msg = 'El Bulto '+@PPBU+', no se puede escanear porque la MO está Void'
+				SET @Component = '[Void]'
+				GOTO Respuesta
+			END
+
 			--- VALIDACIÓN: BULTO NO EXISTE ---
 			IF NOT EXISTS (SELECT * from LCA.dbo.Bundles with(nolock) where BundleID = @ID_PPBU)
 			BEGIN
@@ -112,8 +140,6 @@ BEGIN
 			END
 
 			--- VALIDACIÓN: WO ASIGNADA A LCA (SupplNo = 162 en Legacy) ---
-			SET @ManufactureID = (SELECT TOP 1 ManufactureID FROM LCA.dbo.Bundles WITH(NOLOCK) WHERE BundleID = @ID_PPBU)
-
 			SELECT TOP 1
 				 @PONumber		= OD.[PONumber]
 				,@ItemDetailID	= CASE
@@ -476,12 +502,38 @@ BEGIN
 		ELSE
 		BEGIN
 
-			--- VALIDACIÓN: WO ASIGNADA A LCA (SupplNo = 162 en Legacy) ---
 			SET @ManufactureID = (SELECT TOP 1 WF.ManufactureID
 								  FROM		LCA.dbo.WorkTasks	AS WT WITH(NOLOCK)
 								  INNER JOIN LCA.dbo.WorkFlows	AS WF WITH(NOLOCK) ON WT.WorkFlowID = WF.WorkFlowID
 								  WHERE WT.TaskID = @ID_PPBU)
 
+			--- VALIDACIÓN: ORDEN VOID (StatusID = 95) por MO.OrderID o por MO.FirstOrderItemID -> OrderItems.OrderID ---
+			IF EXISTS (
+				SELECT 1
+				FROM		LCA.dbo.ManufactureOrders	AS MO  WITH(NOLOCK)
+				LEFT JOIN	LCA.dbo.Orders				AS OD1 WITH(NOLOCK) ON MO.OrderID			= OD1.OrderID
+				LEFT JOIN	LCA.dbo.OrderItems			AS OI  WITH(NOLOCK) ON MO.FirstOrderItemID	= OI.OrderItemID
+				LEFT JOIN	LCA.dbo.Orders				AS OD2 WITH(NOLOCK) ON OI.OrderID			= OD2.OrderID
+				WHERE MO.ManufactureID = @ManufactureID
+				  AND (OD1.StatusID = 95 OR OD2.StatusID = 95)
+			)
+			BEGIN
+				SET @IsValid = 0
+				SET @msg = 'El Bulto '+@PPBU+', no se puede escanear porque la WO está Void'
+				SET @Component = '[Void]'
+				GOTO Respuesta
+			END
+
+			--- VALIDACIÓN: MO VOID (StatusID = 95) ---
+			IF EXISTS (SELECT 1 FROM LCA.dbo.ManufactureOrders WITH(NOLOCK) WHERE ManufactureID = @ManufactureID AND StatusID = 95)
+			BEGIN
+				SET @IsValid = 0
+				SET @msg = 'El Bulto '+@PPBU+', no se puede escanear porque la MO está Void'
+				SET @Component = '[Void]'
+				GOTO Respuesta
+			END
+
+			--- VALIDACIÓN: WO ASIGNADA A LCA (SupplNo = 162 en Legacy) ---
 			SELECT TOP 1
 				 @PONumber		= OD.[PONumber]
 				,@ItemDetailID	= CASE
@@ -510,7 +562,7 @@ BEGIN
 				BEGIN
 					SET @IsValid = 0
 					SET @msg = 'La WO: ' + @PONumber + ' no está asignada para producirse en LCA, favor contactar con su supervisor'
-					SET @Component = '[401]'
+					SET @Component = '[162]'
 					GOTO Respuesta
 				END
 			END
