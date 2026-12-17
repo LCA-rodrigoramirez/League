@@ -1,3 +1,6 @@
+USE AppsLCA
+go
+
 -- Uso:
 -- EXEC [dbo].[SP_Update_PBI_Billing_Data_SAM]                 -- ultimos 7 dias
 -- EXEC [dbo].[SP_Update_PBI_Billing_Data_SAM] @Dias = 3650    -- carga inicial / historica

@@ -187,6 +187,26 @@ BEGIN
     --                 ]
     --             }'
 
+------------PRUEBA PARA VALIDAR PARTNUMBER DESDE EXCEL ASN (PO# viene del archivo, no de un selector)
+
+    -- SET @process = 'partnumber-validate-excel'
+    -- SET @data = '{
+    --    "VendorID":3,
+    --    "Items":[
+    --       {
+    --          "CTN#":1,
+    --          "Inventory ID":"JS200-488B-S",
+    --          "FULL ITEM DESCRIPTION":"JERSEY SLUB WOMENS S/S TEE",
+    --          "STYLE":"JS200",
+    --          "COLOR":"POWER BLUE",
+    --          "SIZE":"S",
+    --          "QTY":66,
+    --          "PO#":"LCA23953",
+    --          "BOX BARCODE":null
+    --       }
+    --    ]
+    -- }'
+
     -- BEGIN TRY
 
         IF @process = 'category-items'
@@ -1484,6 +1504,251 @@ BEGIN
                 GROUP BY TMC.[ManufactureID]
             ) AS POD ON MCP.[ManufactureID] = POD.[ManufactureID]
 
+            -- ============================================================
+            -- Distribucion de containers entre las MO que comparten PartNumber+PO
+            -- (RawMaterialID_RC). Antes, todas las MO del mismo PartNumber veian el
+            -- mismo pool completo de containers y cada una validaba por su cuenta
+            -- contra el total (SumOnHand), permitiendo que dos MO aprobaran Withdraw
+            -- sobre los MISMOS containers cuando un recibo parcial alcanzaba exacto
+            -- el Make de una sola de ellas. Ahora se reparten los containers (en
+            -- orden de Code) entre las MO (en orden de ManufactureID ascendente),
+            -- uno por uno: si el acumulado de containers de una MO no cuadra exacto
+            -- contra su necesidad restante (Make - QtyWithDraw), esa MO especifica
+            -- queda bloqueada con la diferencia exacta (de mas o de menos), sin
+            -- afectar a las demas MO del grupo cuyo reparto si cuadra.
+            -- ============================================================
+            -- La necesidad se calcula POR TALLA (MO + RawMaterialID), porque los containers se
+            -- agrupan por talla (PO + RawMaterialID). Comparar los containers de una talla contra
+            -- el Make completo de la MO hacia que ninguna MO con varias tallas cuadrara nunca.
+            -- Necesidad por talla = QuantityRequired (RawAllocations, o RawAllocationHistory si la
+            -- MO ya se completo y salio de RawAllocations) - lo ya retirado de esa talla.
+            -- La MO queda en 'Exact' solo si TODAS sus tallas pendientes cuadran exacto.
+            -- ============================================================
+            ALTER TABLE #TB_MOCanPack ADD
+                 [RemainingNeed] INT            NULL
+                ,[AssignedSum]   INT            NULL
+                ,[MatchStatus]   VARCHAR(20)    NULL
+                ,[Difference]    INT            NULL
+                ,[AllocMessage]  NVARCHAR(MAX)  NULL
+
+            DROP TABLE IF EXISTS #TB_MOSizeAlloc
+            SELECT
+                 [ManufactureID]    = TMC.[ManufactureID]
+                ,[PO]               = TMC.[PO]
+                ,[RawMaterialID_MO] = TMC.[RawMaterialID_MO]
+                ,[RawMaterialID_RC] = MAX(TMC.[RawMaterialID_RC])
+                ,[PartNumber]       = MAX(TMC.[PartNumber_MO])
+                ,[QtyRequired]      = CAST(0 AS INT)
+                ,[QtyWithDraw]      = CAST(0 AS INT)
+                ,[RemainingNeed]    = CAST(0 AS INT)
+                ,[AssignedSum]      = CAST(0 AS INT)
+                ,[MatchStatus]      = CAST(NULL AS VARCHAR(20))
+                ,[Difference]       = CAST(NULL AS INT)
+            INTO #TB_MOSizeAlloc
+            FROM #TB_MO_Containers AS TMC
+            WHERE TMC.[RawMaterialID_MO] IS NOT NULL
+            GROUP BY
+                 TMC.[ManufactureID]
+                ,TMC.[PO]
+                ,TMC.[RawMaterialID_MO]
+
+            -- Cantidad requerida por talla: RawAllocations; si la MO ya no esta ahi, RawAllocationHistory
+            UPDATE SA SET
+                [QtyRequired] = REQ.[QtyRequired]
+            FROM #TB_MOSizeAlloc AS SA
+            INNER JOIN
+            (
+                SELECT
+                     RA.[ManufactureID]
+                    ,RA.[RawMaterialID]
+                    ,[QtyRequired] = SUM(RA.[QuantityRequired])
+                FROM [LCA].[dbo].[RawAllocations] AS RA WITH(NOLOCK)
+                WHERE RA.[QuantityRequired] > 0
+                  AND RA.[ManufactureID] IN (SELECT [ManufactureID] FROM #TB_MOSizeAlloc)
+                GROUP BY RA.[ManufactureID], RA.[RawMaterialID]
+
+                UNION ALL
+
+                SELECT
+                     RAH.[ManufactureID]
+                    ,RAH.[RawMaterialID]
+                    ,[QtyRequired] = SUM(RAH.[QuantityRequired])
+                FROM [LCA].[dbo].[RawAllocationHistory] AS RAH WITH(NOLOCK)
+                WHERE RAH.[QuantityRequired] > 0
+                  AND RAH.[ManufactureID] IN (SELECT [ManufactureID] FROM #TB_MOSizeAlloc)
+                  AND NOT EXISTS (
+                        SELECT 1
+                        FROM [LCA].[dbo].[RawAllocations] AS RA2 WITH(NOLOCK)
+                        WHERE RA2.[ManufactureID] = RAH.[ManufactureID]
+                          AND RA2.[QuantityRequired] > 0
+                  )
+                GROUP BY RAH.[ManufactureID], RAH.[RawMaterialID]
+            ) AS REQ ON REQ.[ManufactureID] = SA.[ManufactureID]
+                    AND REQ.[RawMaterialID] = SA.[RawMaterialID_MO]
+
+            -- Cantidad ya retirada por talla (misma regla que QtyWithDraw de la MO, pero por RawMaterialID)
+            UPDATE SA SET
+                [QtyWithDraw] = WD.[QtyWithDraw]
+            FROM #TB_MOSizeAlloc AS SA
+            INNER JOIN
+            (
+                SELECT
+                     RT.[ManufactureID]
+                    ,RT.[RawMaterialID]
+                    ,[QtyWithDraw] = ABS(SUM(CT.[Quantity]))
+                FROM [LCA].[dbo].[RawTransactions]          AS RT WITH(NOLOCK)
+                INNER JOIN [LCA].[dbo].[ContainerTransfers] AS CT WITH(NOLOCK) ON RT.[RawTransactionID] = CT.[RawTransactionID]
+                WHERE RT.[ManufactureID] IN (SELECT [ManufactureID] FROM #TB_MOSizeAlloc)
+                GROUP BY RT.[ManufactureID], RT.[RawMaterialID]
+            ) AS WD ON WD.[ManufactureID] = SA.[ManufactureID]
+                   AND WD.[RawMaterialID] = SA.[RawMaterialID_MO]
+
+            UPDATE #TB_MOSizeAlloc SET
+                [RemainingNeed] = ISNULL([QtyRequired], 0) - ISNULL([QtyWithDraw], 0)
+
+            DROP TABLE IF EXISTS #TB_ContainerAlloc
+            CREATE TABLE #TB_ContainerAlloc (
+                 [PO]                    VARCHAR(200)
+                ,[RawMaterialID]         INT
+                ,[Code]                  VARCHAR(200)
+                ,[OnHand]                INT
+                ,[AssignedManufactureID] INT
+            )
+
+            DROP TABLE IF EXISTS #TB_AllocGroups
+            SELECT DISTINCT
+                 [PO]            = SA.[PO]
+                ,[RawMaterialID] = SA.[RawMaterialID_RC]
+            INTO #TB_AllocGroups
+            FROM #TB_MOSizeAlloc AS SA
+            WHERE SA.[RawMaterialID_RC] IS NOT NULL
+              AND SA.[RemainingNeed] > 0
+
+            DECLARE @AllocPO            VARCHAR(200)
+            DECLARE @AllocRawMaterialID INT
+            DECLARE @CurManufactureID   INT
+            DECLARE @CurRawMaterialMO   INT
+            DECLARE @CurRemainingNeed   INT
+            DECLARE @CurAssignedSum     INT
+            DECLARE @ContCode           VARCHAR(200)
+            DECLARE @ContOnHand         INT
+
+            DECLARE group_cursor CURSOR LOCAL FAST_FORWARD FOR
+                SELECT [PO], [RawMaterialID] FROM #TB_AllocGroups
+
+            OPEN group_cursor
+            FETCH NEXT FROM group_cursor INTO @AllocPO, @AllocRawMaterialID
+
+            WHILE @@FETCH_STATUS = 0
+            BEGIN
+                -- MOs que necesitan ESTA talla (en orden de ManufactureID), cada una con su necesidad de esta talla
+                DECLARE mo_cursor CURSOR LOCAL FAST_FORWARD FOR
+                    SELECT SA.[ManufactureID], SA.[RawMaterialID_MO], SA.[RemainingNeed]
+                    FROM #TB_MOSizeAlloc AS SA
+                    WHERE SA.[PO] = @AllocPO AND SA.[RawMaterialID_RC] = @AllocRawMaterialID
+                      AND SA.[RemainingNeed] > 0
+                    ORDER BY SA.[ManufactureID]
+
+                OPEN mo_cursor
+                FETCH NEXT FROM mo_cursor INTO @CurManufactureID, @CurRawMaterialMO, @CurRemainingNeed
+                SET @CurAssignedSum = 0
+
+                IF @@FETCH_STATUS = 0
+                BEGIN
+                    DECLARE cont_cursor CURSOR LOCAL FAST_FORWARD FOR
+                        SELECT [Code], CAST([On Hand] AS INT)
+                        FROM #TB_PODetails_Containers
+                        WHERE [PONumber] = @AllocPO AND [RawMaterialID] = @AllocRawMaterialID
+                        ORDER BY [Code]
+
+                    OPEN cont_cursor
+                    FETCH NEXT FROM cont_cursor INTO @ContCode, @ContOnHand
+
+                    WHILE @@FETCH_STATUS = 0 AND @CurManufactureID IS NOT NULL
+                    BEGIN
+                        INSERT INTO #TB_ContainerAlloc ([PO], [RawMaterialID], [Code], [OnHand], [AssignedManufactureID])
+                        VALUES (@AllocPO, @AllocRawMaterialID, @ContCode, @ContOnHand, @CurManufactureID)
+
+                        SET @CurAssignedSum = @CurAssignedSum + @ContOnHand
+
+                        IF @CurAssignedSum >= @CurRemainingNeed
+                        BEGIN
+                            UPDATE #TB_MOSizeAlloc SET
+                                 [AssignedSum] = @CurAssignedSum
+                                ,[MatchStatus] = IIF(@CurAssignedSum = @CurRemainingNeed, 'Exact', 'Over')
+                                ,[Difference]  = @CurAssignedSum - @CurRemainingNeed
+                            WHERE [ManufactureID] = @CurManufactureID
+                              AND [PO] = @AllocPO
+                              AND [RawMaterialID_MO] = @CurRawMaterialMO
+
+                            FETCH NEXT FROM mo_cursor INTO @CurManufactureID, @CurRawMaterialMO, @CurRemainingNeed
+                            IF @@FETCH_STATUS <> 0 SET @CurManufactureID = NULL
+                            SET @CurAssignedSum = 0
+                        END
+
+                        FETCH NEXT FROM cont_cursor INTO @ContCode, @ContOnHand
+                    END
+
+                    -- Se agotaron los containers de la talla con una MO a medio asignar: le faltaron para completar esa talla
+                    IF @CurManufactureID IS NOT NULL AND @CurAssignedSum > 0
+                    BEGIN
+                        UPDATE #TB_MOSizeAlloc SET
+                             [AssignedSum] = @CurAssignedSum
+                            ,[MatchStatus] = 'Under'
+                            ,[Difference]  = @CurAssignedSum - @CurRemainingNeed
+                        WHERE [ManufactureID] = @CurManufactureID
+                          AND [PO] = @AllocPO
+                          AND [RawMaterialID_MO] = @CurRawMaterialMO
+                    END
+
+                    CLOSE cont_cursor
+                    DEALLOCATE cont_cursor
+                END
+
+                CLOSE mo_cursor
+                DEALLOCATE mo_cursor
+
+                FETCH NEXT FROM group_cursor INTO @AllocPO, @AllocRawMaterialID
+            END
+
+            CLOSE group_cursor
+            DEALLOCATE group_cursor
+
+            -- Tallas pendientes que no recibieron ningun container (sin containers de esa talla, o ya
+            -- los tomaron MOs anteriores del mismo PO)
+            UPDATE #TB_MOSizeAlloc SET
+                 [AssignedSum] = 0
+                ,[MatchStatus] = 'Under'
+                ,[Difference]  = 0 - [RemainingNeed]
+            WHERE [RemainingNeed] > 0
+              AND [MatchStatus] IS NULL
+
+            -- Resumen por MO: totales y detalle de las tallas que no cuadran
+            UPDATE MCP SET
+                 [RemainingNeed] = SA.[RemainingNeed]
+                ,[AssignedSum]   = SA.[AssignedSum]
+                ,[Difference]    = SA.[Difference]
+                ,[MatchStatus]   = IIF(SA.[SizesNotExact] = 0, 'Exact', 'Mismatch')
+                ,[AllocMessage]  = SA.[AllocMessage]
+            FROM #TB_MOCanPack AS MCP
+            INNER JOIN
+            (
+                SELECT
+                     [ManufactureID]
+                    ,[RemainingNeed] = SUM(IIF([RemainingNeed] > 0, [RemainingNeed], 0))
+                    ,[AssignedSum]   = SUM(ISNULL([AssignedSum], 0))
+                    ,[Difference]    = SUM(ISNULL([Difference], 0))
+                    ,[SizesNotExact] = SUM(IIF([RemainingNeed] > 0 AND ISNULL([MatchStatus], '') <> 'Exact', 1, 0))
+                    ,[AllocMessage]  = STRING_AGG(
+                                            IIF([RemainingNeed] > 0 AND ISNULL([MatchStatus], '') <> 'Exact'
+                                                , CONCAT([PartNumber], ': assigned ', ISNULL([AssignedSum], 0), ' / needed ', [RemainingNeed]
+                                                        , IIF([MatchStatus] = 'Over', ' (over by ', ' (short by '), ABS(ISNULL([Difference], 0)), ')')
+                                                , NULL)
+                                        , ' | ') WITHIN GROUP (ORDER BY [PartNumber])
+                FROM #TB_MOSizeAlloc
+                GROUP BY [ManufactureID]
+            ) AS SA ON MCP.[ManufactureID] = SA.[ManufactureID]
+
             UPDATE MCP SET
                 [CanPack] = 1
             FROM #TB_MOCanPack AS MCP
@@ -1501,22 +1766,35 @@ BEGIN
                     ,[Containers]    = ISNULL(
                                         (
                                             SELECT
-                                                 [Code]          = POD.[Code]
-                                                ,[OnHand]        = CAST(POD.[On Hand] AS INT)
+                                                 [Code]          = CA.[Code]
+                                                ,[OnHand]        = CA.[OnHand]
                                                 ,[PartNumber]    = POD.[PartNumber]
-                                                ,[CanWithdraw]   = IIF((T.[Flag_Final] = 0) OR (MCP.[QtyWithDraw] - MCP.[Make] = 0) OR (MCP.[Make] < MCP.[QtyWithDraw]) OR (MCP.[Make] < MCP.[SumOnHand]), 0, 1)
+                                                ,[CanWithdraw]   = IIF((T.[Flag_Final] = 0) OR (MCP.[QtyWithDraw] - MCP.[Make] = 0) OR (ISNULL(MCP.[MatchStatus], '') <> 'Exact'), 0, 1)
                                                 ,[ErrorWithdraw] = CASE
-                                                                        WHEN (MCP.[Make] < MCP.[QtyWithDraw] OR MCP.[Make] < MCP.[SumOnHand]) THEN 'Make MO doesn''t match the units dispatched or available to dispatch'
+                                                                        WHEN (MCP.[Make] < MCP.[QtyWithDraw]) THEN 'Make MO doesn''t match the units already dispatched'
                                                                         WHEN (MCP.[QtyWithDraw] - MCP.[Make] = 0) THEN 'No more containers can be withdrawn'
+                                                                        WHEN MCP.[MatchStatus] = 'Mismatch' THEN CONCAT('Containers assigned to this MO do not match its Make per size, please verify before withdrawing: ', MCP.[AllocMessage])
                                                                         WHEN T.[Error_Final] IS NOT NULL THEN T.[Error_Final]
                                                                         ELSE ''
                                                                    END
-                                            FROM #TB_MO_Containers AS T
-                                            INNER JOIN #TB_PODetails_Containers AS POD ON T.[ManufactureID] = TMC.[ManufactureID]
-                                                AND (T.[RawMaterialID_MO] = POD.[RawMaterialID] OR T.[RawMaterialID_Styles] = POD.[RawMaterialID])
-                                                AND POD.[PONumber] = T.[PO]
-                                            LEFT JOIN #TB_MOCanPack AS MCP ON T.[ManufactureID] = MCP.[ManufactureID]
-                                            ORDER BY POD.[Code]
+                                            FROM #TB_ContainerAlloc AS CA
+                                            -- #TB_MO_Containers tiene varias filas por MO (una por RawAllocation): se toma UNA sola
+                                            -- por container (mismo PO y material) para no repetir el container. Primero la que tenga error.
+                                            OUTER APPLY (
+                                                SELECT TOP 1
+                                                     TT.[Flag_Final]
+                                                    ,TT.[Error_Final]
+                                                FROM #TB_MO_Containers AS TT
+                                                WHERE TT.[ManufactureID]    = CA.[AssignedManufactureID]
+                                                  AND TT.[PO]               = CA.[PO]
+                                                  AND TT.[RawMaterialID_RC] = CA.[RawMaterialID]
+                                                ORDER BY TT.[Flag_Final], TT.[Error_Final] DESC
+                                            ) AS T
+                                            LEFT JOIN #TB_PODetails_Containers AS POD ON POD.[PONumber] = CA.[PO]
+                                                AND POD.[RawMaterialID] = CA.[RawMaterialID] AND POD.[Code] = CA.[Code]
+                                            LEFT JOIN #TB_MOCanPack AS MCP ON MCP.[ManufactureID] = CA.[AssignedManufactureID]
+                                            WHERE CA.[AssignedManufactureID] = TMC.[ManufactureID]
+                                            ORDER BY CA.[Code]
                                             FOR JSON PATH
                                         ),
                                         (
@@ -1524,10 +1802,11 @@ BEGIN
                                                  [Code]          = ''
                                                 ,[OnHand]        = 0
                                                 ,[PartNumber]    = T2.[PartNumber_MO]
-                                                ,[CanWithdraw]   = IIF((T2.[Flag_Final] = 0) OR (MCP2.[QtyWithDraw] - MCP2.[Make] = 0) OR (MCP2.[Make] < MCP2.[QtyWithDraw]) OR (MCP2.[Make] < MCP2.[SumOnHand]), 0, 1)
+                                                ,[CanWithdraw]   = IIF((T2.[Flag_Final] = 0) OR (MCP2.[QtyWithDraw] - MCP2.[Make] = 0) OR (ISNULL(MCP2.[MatchStatus], '') <> 'Exact'), 0, 1)
                                                 ,[ErrorWithdraw] = CASE
-                                                                        WHEN (MCP2.[Make] < MCP2.[QtyWithDraw] OR MCP2.[Make] < MCP2.[SumOnHand]) THEN 'Make MO doesn''t match the units dispatched or available to dispatch'
+                                                                        WHEN (MCP2.[Make] < MCP2.[QtyWithDraw]) THEN 'Make MO doesn''t match the units already dispatched'
                                                                         WHEN (MCP2.[QtyWithDraw] - MCP2.[Make] = 0) THEN 'No more containers can be withdrawn'
+                                                                        WHEN MCP2.[MatchStatus] = 'Mismatch' THEN CONCAT('Containers assigned to this MO do not match its Make per size, please verify before withdrawing: ', MCP2.[AllocMessage])
                                                                         WHEN T2.[Error_Final] IS NOT NULL THEN T2.[Error_Final]
                                                                         ELSE ''
                                                                    END
@@ -2573,6 +2852,199 @@ BEGIN
                                             FOR JSON PATH, INCLUDE_NULL_VALUES
                                         )
 
+                ) AS TB_FINAL
+                FOR JSON PATH, INCLUDE_NULL_VALUES
+            )
+
+            SET @Error = 0
+            SET @Component = '[200]'
+            SET @message = 'Datos generados correctamente'
+
+            GOTO SELECTFINAL
+
+        END
+
+        IF @process = 'partnumber-validate-excel'
+        BEGIN
+            -- Valida el ASN de un proveedor (mismo archivo/mapeo de columnas que 'save-upload-file',
+            -- Step 1) contra el PartNumber de la PO y de las MO. El PO# sale de cada fila del Excel,
+            -- no de un selector: se arma el universo de PO/MO a partir de los PO# presentes en @data.Items.
+            DROP TABLE IF EXISTS #TB_ExcelItems
+            DROP TABLE IF EXISTS #TempPOExcelList
+            DROP TABLE IF EXISTS #TB_MO_FIL_Excel
+            DROP TABLE IF EXISTS #TB_PO_Excel
+            DROP TABLE IF EXISTS #TB_MO_Excel
+            DROP TABLE IF EXISTS #TB_Excel_vs_PO
+            DROP TABLE IF EXISTS #TB_Excel_vs_MO
+
+            DECLARE @VendorIDExcel   INT           = CAST(JSON_VALUE(@data, '$.VendorID') AS INT)
+            DECLARE @withClauseExcel NVARCHAR(MAX) = N''
+            DECLARE @sqlInsertExcel  NVARCHAR(MAX)
+
+            -- Mismo criterio de mapeo dinamico de columnas por vendor que 'save-upload-file'
+            SELECT @withClauseExcel = @withClauseExcel + N',' +
+                QUOTENAME(S.[TargetColumn]) + N' ' + S.[DataType] + N' ''$."' +
+                ISNULL(REPLACE(M.[ExcelColumn], N'''', N''''''), N'___no_match___') + N'"'''
+            FROM (VALUES
+                 (N'Color',       N'VARCHAR(200)')
+                ,(N'InventoryID', N'VARCHAR(200)')
+                ,(N'PONumber',    N'VARCHAR(200)')
+                ,(N'Size',        N'VARCHAR(200)')
+                ,(N'Style',       N'VARCHAR(200)')
+            ) AS S([TargetColumn], [DataType])
+            LEFT JOIN [AppsLCA].[dbo].[TB_RC_Warehouse_ASNColumnMapping] AS M WITH(NOLOCK)
+                ON M.[VendorID] = @VendorIDExcel AND M.[TargetColumn] = S.[TargetColumn]
+
+            SET @withClauseExcel = STUFF(@withClauseExcel, 1, 1, N'')
+
+            CREATE TABLE #TB_ExcelItems (
+                 [PONumber]     VARCHAR(200)  NULL
+                ,[InventoryID]  VARCHAR(200)  NULL
+                ,[Style]        VARCHAR(200)  NULL
+                ,[Color]        VARCHAR(200)  NULL
+                ,[Size]         VARCHAR(200)  NULL
+            )
+
+            SET @sqlInsertExcel = N'
+                INSERT INTO #TB_ExcelItems (PONumber, InventoryID, Style, Color, [Size])
+                SELECT
+                     j.[PONumber], RTRIM(j.[InventoryID]), j.[Style], j.[Color], j.[Size]
+                FROM OPENJSON(@jsonData, N''$.Items'')
+                WITH (' + @withClauseExcel + N') AS j';
+
+            EXEC sp_executesql @sqlInsertExcel,
+                N'@jsonData VARCHAR(MAX)',
+                @jsonData = @data;
+
+            -- Universo de PO a partir de los PO# que trae el Excel (no de un selector)
+            SELECT DISTINCT [PO] = TEI.[PONumber]
+            INTO #TempPOExcelList
+            FROM #TB_ExcelItems AS TEI
+            WHERE TEI.[PONumber] IS NOT NULL
+
+            CREATE TABLE #TB_MO_FIL_Excel (
+                [PO]                   VARCHAR(200)
+                ,[PurchaseID]           INT
+                ,[PONumber]             VARCHAR(200)
+                ,[ManufactureNumber]    VARCHAR(200)
+                ,[ManufactureID]        INT
+            )
+            INSERT INTO #TB_MO_FIL_Excel
+            SELECT
+                TPO.[PO]
+                ,PO.[PurchaseID]
+                ,OD.[PONumber]
+                ,MO.[ManufactureNumber]
+                ,MO.[ManufactureID]
+            FROM #TempPOExcelList                           AS TPO
+            INNER JOIN [LCA].[dbo].[PurchaseOrders]         AS PO   WITH(NOLOCK) ON TPO.[PO] = PO.[PONumber]
+            INNER JOIN [LCA].[dbo].[Orders]                 AS OD WITH(NOLOCK) ON OD.[PONumber] LIKE '%' + IIF(CHARINDEX('-',TPO.[PO]) > 0,SUBSTRING(TPO.[PO],1,CHARINDEX('-',TPO.[PO])-1),TPO.[PO]) + '%'
+            INNER JOIN [LCA].[dbo].[ManufactureOrders]      AS MO WITH(NOLOCK) ON OD.[OrderID] = MO.[OrderID] AND MO.[StatusID] < 90
+            GROUP BY
+                TPO.[PO]
+                ,PO.[PurchaseID]
+                ,OD.[PONumber]
+                ,MO.[ManufactureNumber]
+                ,MO.[ManufactureID]
+
+            -- PO Details: misma descomposicion PartNumber -> Style/Color/Size que usa 'partnumber-validate'
+            SELECT
+                [PO]               = TPO.[PO]
+                ,[PurchaseID]       = PO.[PurchaseID]
+                ,[PurchaseDetailID] = PD.[PurchaseDetailID]
+                ,[PartNumber]       = RM.[PartNumber]
+                ,[Style]            = CAST(NULL AS VARCHAR(100))
+                ,[Color]            = CAST(NULL AS VARCHAR(100))
+                ,[Size]             = CAST(NULL AS VARCHAR(100))
+            INTO #TB_PO_Excel
+            FROM #TempPOExcelList                       AS TPO
+            INNER JOIN [LCA].[dbo].[PurchaseOrders]     AS PO   WITH(NOLOCK) ON TPO.[PO] = PO.[PONumber]
+            INNER JOIN [LCA].[dbo].[PurchaseDetails]    AS PD   WITH(NOLOCK) ON PO.[PurchaseID] = PD.[PurchaseID]
+            INNER JOIN [LCA].[dbo].[RawMaterials]       AS RM   WITH(NOLOCK) ON PD.[RawMaterialID] = RM.[RawMaterialID]
+
+            CREATE INDEX IX_TB_PO_Excel_Style_Color_Size ON #TB_PO_Excel ([Style], [Color], [Size])
+
+            UPDATE TPD SET
+                [Style] = CASE WHEN CHARINDEX('-',TPD.PartNumber)>0
+                                THEN SUBSTRING(TPD.PartNumber,1, CHARINDEX('-',TPD.PartNumber)-1)
+                                ELSE NULL END
+                ,[Color] = CASE WHEN CHARINDEX('-', TPD.PartNumber, CHARINDEX('-', TPD.PartNumber) + 1) > 0
+                                THEN SUBSTRING(TPD.PartNumber,CHARINDEX('-',TPD.PartNumber)+1,
+                                        CHARINDEX('-',TPD.PartNumber,CHARINDEX('-',TPD.PartNumber)+1) -
+                                        LEN(SUBSTRING(TPD.PartNumber,1, CHARINDEX('-',TPD.PartNumber)-1)) -2)
+                                ELSE NULL END
+                ,[Size]  = SizeValue.[value]
+            FROM #TB_PO_Excel AS TPD
+            LEFT JOIN (SELECT DISTINCT * FROM (SELECT PurchaseDetailID,PartNumber, [value]
+                                                FROM (SELECT PurchaseDetailID, PartNumber FROM #TB_PO_Excel) abc234
+                                                CROSS APPLY string_split(PartNumber,'-')) abcrty
+                       WHERE [value] IN (
+                       '0X','1X','2T','2X','2XB','2XL','2XT','3T','3X','3XL','3XT','4T','4XB','4XL','4XT','5T','5XL','6T','3XB','6XL','7T',
+                       '8T','ADJ','L','L/XL','L_XL','LT','LXL','M','ML','ONE','QTY','S','S/M','S_M','SM','XL','XLT','XS','XXL','YDS'
+                       )) SizeValue ON TPD.[PurchaseDetailID] = SizeValue.[PurchaseDetailID]
+
+            -- MO: misma estructura que 'partnumber-validate' (sin resolver InvItemNoL2Val remoto,
+            -- que es una validacion aparte de integridad PO/MO contra el inventario remoto)
+            SELECT
+                PO                 = FIL_MO.PO
+                ,PurchaseID         = FIL_MO.PurchaseID
+                ,MO                 = MO.ManufactureNumber
+                ,StatusMO           = SN.StatusName
+                ,Style              = ST.StyleNumber
+                ,Color              = SC.StyleColorName
+                ,Size               = FG.GarmentSize
+                ,PartNumberMO       = RM.PartNumber
+                ,SeasonName         = SE.SeasonName
+                ,ProductionComments = MO.Comments2
+            INTO #TB_MO_Excel
+            FROM #TB_MO_FIL_Excel                   AS FIL_MO
+            INNER JOIN LCA.dbo.ManufactureOrders    AS MO WITH(NOLOCK) ON MO.ManufactureID = FIL_MO.[ManufactureID]
+            INNER JOIN LCA.dbo.StatusNames          AS SN WITH(NOLOCK) ON MO.StatusID = SN.StatusID
+            INNER JOIN LCA.dbo.ManufactureDetails   AS MD WITH(NOLOCK) ON MD.ManufactureID = MO.ManufactureID AND MD.QuantityOrdered > 0
+            INNER JOIN LCA.dbo.OrderItems           AS OI WITH(NOLOCK) ON MO.FirstOrderItemID = OI.OrderItemID
+            INNER JOIN LCA.dbo.Styles               AS ST WITH(NOLOCK) ON OI.StyleID = ST.StyleID AND ST.Comments9 = 'Headwear'
+            INNER JOIN LCA.dbo.StyleColors          AS SC WITH(NOLOCK) ON OI.StyleColorID = SC.StyleColorID
+            INNER JOIN LCA.dbo.FinishedGoods        AS FG WITH(NOLOCK) ON MD.FinishedGoodsID = FG.FinishedGoodsID
+            INNER JOIN LCA.dbo.Seasons              AS SE WITH(NOLOCK) ON ST.SeasonID = SE.SeasonID AND SeasonName = 'BLANK FG'
+            LEFT  JOIN LCA.dbo.RawAllocations       AS RA WITH(NOLOCK) ON MO.ManufactureID = RA.ManufactureID
+            LEFT  JOIN LCA.dbo.RawMaterials         AS RM WITH(NOLOCK) ON RA.RawMaterialID = RM.RawMaterialID
+
+            CREATE INDEX IX_TB_MO_Excel_Style_Color_Size ON #TB_MO_Excel ([Style], [Color], [Size])
+
+            -- Diffs: Excel vs PO y Excel vs MO, join por PO# + Style + Color + Size (mismo criterio
+            -- que usa PO_MO Diff en 'partnumber-validate'). Se compara el InventoryID del Excel
+            -- directamente contra el PartNumber de la PO/MO, sin pasar por L2Brands. Un NULL en
+            -- cualquiera de los dos lados tambien se reporta como discrepancia.
+            SELECT
+                 [PO]              = TEI.[PONumber]
+                ,[InventoryID]     = TEI.[InventoryID]
+                ,[PartNumberPO]    = TPO.[PartNumber]
+            INTO #TB_Excel_vs_PO
+            FROM #TB_ExcelItems AS TEI
+            INNER JOIN #TB_PO_Excel AS TPO
+                ON TEI.[PONumber] = TPO.[PO] AND TEI.[Style] = TPO.[Style] AND TEI.[Color] = TPO.[Color] AND TEI.[Size] = TPO.[Size]
+            WHERE TEI.[InventoryID] IS NULL OR TPO.[PartNumber] IS NULL OR TEI.[InventoryID] <> TPO.[PartNumber]
+
+            SELECT
+                 [PO]              = TEI.[PONumber]
+                ,[InventoryID]     = TEI.[InventoryID]
+                ,[MO]              = TMO.[MO]
+                ,[PartNumberMO]    = TMO.[PartNumberMO]
+            INTO #TB_Excel_vs_MO
+            FROM #TB_ExcelItems AS TEI
+            INNER JOIN #TB_MO_Excel AS TMO
+                ON TEI.[PONumber] = TMO.[PO] AND TEI.[Style] = TMO.[Style] AND TEI.[Color] = TMO.[Color] AND TEI.[Size] = TMO.[Size]
+            WHERE TEI.[InventoryID] IS NULL OR TMO.[PartNumberMO] IS NULL OR TEI.[InventoryID] <> TMO.[PartNumberMO]
+
+            SET @result =
+            (
+                SELECT
+                *
+                FROM
+                (
+                    SELECT
+                        [Excel vs PO Diff] = (SELECT * FROM #TB_Excel_vs_PO FOR JSON PATH, INCLUDE_NULL_VALUES)
+                        ,[Excel vs MO Diff] = (SELECT * FROM #TB_Excel_vs_MO FOR JSON PATH, INCLUDE_NULL_VALUES)
                 ) AS TB_FINAL
                 FOR JSON PATH, INCLUDE_NULL_VALUES
             )

@@ -28,8 +28,8 @@ BEGIN
     -- SET @data = '{
     --     "selectedDates":[
     --         {
-    --              "DateFrom":"2026-06-15"
-    --             ,"DateTo":"2026-06-15"
+    --              "DateFrom":"2026-11-27"
+    --             ,"DateTo":"2026-11-27"
     --         }
     --     ]
     -- }'
@@ -149,7 +149,7 @@ BEGIN
                     INNER JOIN [AppsLCA].[dbo].[DTE_FACTURAS_ELECTRONICAS] AS FE WITH(NOLOCK) ON AF.[Waybill] = FE.[factura] AND FE.[invalidado] = 0
                     WHERE fe.[fecEmi] >= DATEADD(month, DATEDIFF(month, 0, GETDATE()), 0)
                       AND fe.[fecEmi] <  DATEADD(month, DATEDIFF(month, 0, GETDATE()) + 1, 0)
-                      AND af.[Waybill] NOT LIKE 'ARD%' AND FE.[idReceptor] IN (1,4)
+                      AND af.[Waybill] NOT LIKE 'ARD%' AND FE.[idReceptor] IN (1,4,51,53)
                     --   AND StyleNumber NOT IN ('-','Fabric','Trim','Supplies','SWATCH')
                     GROUP BY
                         CASE WHEN StyleNumber NOT IN ('-','Fabric','Trim','Supplies','SWATCH')THEN af.[Container] ELSE af.[Waybill] END
@@ -185,7 +185,7 @@ BEGIN
                     FROM  [AppsLCA].[dbo].[ImportExport_AnexoFacturacion] af WITH(NOLOCK)
                     INNER JOIN [AppsLCA].[dbo].[DTE_FACTURAS_ELECTRONICAS] AS FE WITH(NOLOCK) ON AF.[Waybill] = FE.[factura] AND FE.[invalidado] = 0
                     WHERE FE.[fecEmi] BETWEEN @DateFrom AND @DateTo
-                    AND af.[Waybill] NOT LIKE 'ARD%' AND FE.[idReceptor] IN (1,4)
+                    AND af.[Waybill] NOT LIKE 'ARD%' AND FE.[idReceptor] IN (1,4,51,53)
                     --   AND StyleNumber NOT IN ('-','Fabric','Trim','Supplies','SWATCH')
                     GROUP BY
                         CASE WHEN StyleNumber NOT IN ('-','Fabric','Trim','Supplies','SWATCH')THEN af.[Container] ELSE af.[Waybill] END
@@ -448,7 +448,7 @@ BEGIN
                 FROM #TB_DATA_SHIPMENTS AS DS
                 INNER JOIN [AppsLCA].[dbo].[ImportExport_AnexoFacturacion]  AS AF WITH(NOLOCK) ON DS.[WayBill]   = AF.[Waybill]
                 INNER JOIN [AppsLCA].[dbo].[DTE_FACTURAS_ELECTRONICAS]      AS FE WITH(NOLOCK) ON FE.[factura]   = AF.[Waybill] AND DS.[ShipDate] = FE.[fecEmi] AND [invalidado] = 0
-                AND FE.[idReceptor] IN (1,4)
+                AND FE.[idReceptor] IN (1,4,51,53)
                 GROUP BY
                      DS.[RowNum]
                     ,DS.[DM]
@@ -1000,7 +1000,7 @@ BEGIN
                                                                                                    AND DFE.[invalidado] = 0
 																								   AND DFE.[fecEmi]	  = AS_TB.[ShipDate]
                                                                                                    AND AS_TB.[TypeShip] IN ('Container', 'Air')
-                                                                                                   AND DFE.[idReceptor] IN (1,4)
+                                                                                                   AND DFE.[idReceptor] IN (1,4,51,53)
                         LEFT  JOIN [AppsLCA].[dbo].[TB_ShipmentCheckPrices]       SCP  WITH(NOLOCK) ON SBI.[WayBill]  = SCP.[Waybill]
                         LEFT  JOIN [AppsLCA].[dbo].[TB_ShipmentCheckPricesDetail] SCPD WITH(NOLOCK) ON SCP.[id]       = SCPD.[shipmentCheckPrices_id]
                                                                                                    AND SBI.[ManufactureID] = SCPD.[ManufactureID]
@@ -1029,7 +1029,7 @@ BEGIN
                                                                                                    AND DFE.[invalidado] = 0
 																								   AND DFE.[fecEmi]	  = AS_TB.[ShipDate]
                                                                                                    AND AS_TB.[TypeShip] NOT IN ('Container', 'Air')
-                                                                                                   AND DFE.[idReceptor] IN (1,4)
+                                                                                                   AND DFE.[idReceptor] IN (1,4,51,53)
                         INNER JOIN [AppsLCA].[dbo].[ImportExport_AnexoFacturacion]  AS AF WITH(NOLOCK) ON DFE.[factura] = AF.[Waybill] 
 
                     ) AS TB_Sel

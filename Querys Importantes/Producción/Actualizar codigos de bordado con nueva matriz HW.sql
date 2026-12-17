@@ -1,6 +1,5 @@
 USE [AppsLCA]
 GO
-/****** Object:  StoredProcedure [dbo].[SP_InfoOrdersToPolyPM_Emb_HW]    Script Date: 13/03/2026 12:54:39 p. m. ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -22,7 +21,7 @@ SELECT DISTINCT
 						WHEN ( od.[PONumber] LIKE 'ORD-PO%') THEN
 							NULL
 						WHEN ( od.[PONumber] LIKE 'ORD-%') and ( ISNUMERIC ( REPLACE ( od.[PONumber],'ORD-','') ) = 1)  THEN
-							cast(REPLACE ( od.[PONumber],'ORD-','') AS BIGINT)
+							try_cast(REPLACE ( od.[PONumber],'ORD-','') AS BIGINT)
 						ELSE
 							NULL
 						END
@@ -37,7 +36,7 @@ FROM (SELECT StatusID FROM [192.168.1.53].LCA.dbo.StatusNames sn with (nolock) W
 	ON SN.StatusID = MO.StatusID
 	INNER JOIN
 	[192.168.1.53].LCA.dbo.Orders od with (nolock)
-	ON OD.OrderID = mo.OrderID
+	ON OD.OrderID = mo.OrderID AND od.StatusID < 95
 	LEFT JOIN
 	[192.168.1.53].LCA.dbo.OrderItems oi with (nolock)
 	ON od.OrderID = oi.OrderID AND mo.FirstOrderItemID = oi.OrderItemID
@@ -48,6 +47,7 @@ FROM (SELECT StatusID FROM [192.168.1.53].LCA.dbo.StatusNames sn with (nolock) W
 	[192.168.1.53].[AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export] AS OE WITH(NOLOCK)
 	ON 'ORD-' + CAST(OE.ItemDetailID AS varchar) = od.PONumber
 
+
 SELECT
 	 co.ItemDetailID
 	,[Location]
@@ -56,7 +56,7 @@ SELECT
 	,SpoolID
 INTO #DIGITIZING
 FROM #ORDERS AS CO WITH(NOLOCK)
-LEFT JOIN AppsLCA.legacycaps.VW_view_LCA_Digitizing VLD WITH (NOLOCK) ON VLD.ItemDetailID = CO.ItemDetailID
+INNER JOIN AppsLCA.legacycaps.VW_view_LCA_Digitizing VLD WITH (NOLOCK) ON VLD.ItemDetailID = CO.ItemDetailID
 
 SELECT
 	VVLA.ItemDetailID
@@ -255,7 +255,11 @@ LEFT JOIN
 					(
 						SELECT DISTINCT
 							 VVLA.ItemDetailID
-							,IIF(LG.OrderType IS NULL, 'TBD', LG.OrderType) AS OrderType
+							-- ,IIF(LG.OrderType IS NULL, 'TBD', LG.OrderType) AS OrderType
+							,CASE 
+								WHEN LG.LogoStyle IN ('SN','HDP') THEN 'To Embroidery'
+								ELSE IIF(LG.OrderType IS NULL, 'TBD', LG.OrderType)
+								END AS OrderType
 						FROM #APPLIQUE VVLA WITH (NOLOCK) 
 						LEFT JOIN OPENQUERY([MARIADB],'SELECT LogoStyle, OrderTypeDescription AS OrderType FROM wordpress.L2Brands_LogoStyle') AS LG ON VVLA.LogoStyle = LG.LogoStyle
 						--ORDER BY ItemDetailID
@@ -321,7 +325,6 @@ GROUP BY
 		,VLA.AppliqueColor
 		,SKUAtt.SKUAttribute
 
-
 SELECT 
     OE.Codes
     ,OD.Comments26
@@ -330,9 +333,9 @@ SELECT
 --     Comments26 = OE.Codes
 FROM #TB_Final AS OE
 INNER JOIN [192.168.1.53].LCA.dbo.Orders AS OD WITH(NOLOCK) ON OE.OrderID = OD.OrderID
-WHERE ItemDetailID IN (6357846)
+WHERE ItemDetailID IN (
+6386768
+,6386770
+)
 
--- SELECT*
--- FROM #APPLIQUE
--- WHERE ItemDetailID = 5262808
 END

@@ -158,12 +158,15 @@ SELECT
     ,[SewingLaborExpected_SAM]          = CAST(NULL AS DECIMAL(18,4))
     ,[Total_SewingLabor_SAM]            = CAST(NULL AS DECIMAL(18,4))
     ,[Total_SewingLaborExpected_SAM]    = CAST(NULL AS DECIMAL(18,4))
+    ,[Style]                            = CAST(NULL AS NVARCHAR(100))
+    ,[TransactionDate]                  = CAST(MAX(CHL.[ChangeDate]) AS DATE)
 
 INTO #TB_PPBU_SAM
 --select *
 FROM #TB_Bundles_List AS BD
 INNER JOIN [LCA].[dbo].[WorkTransactions]   AS WT WITH(NOLOCK) ON BD.[BundleID]      = WT.[BundleID]
 INNER JOIN [LCA].[dbo].[WorkTasks]          AS WK WITH(NOLOCK) ON WT.[TaskID]        = WK.[TaskID] AND WK.[TaskName] LIKE 'Finish Sewing%'
+LEFT  JOIN [LCA].[dbo].[ChangeLog]          AS CHL WITH(NOLOCK) ON WT.[ChangeLogID]  = CHL.[ChangeLogID]
 LEFT  JOIN [LCA].[dbo].[Addresses]          AS AD WITH(NOLOCK) ON WT.[OperatorID]    = AD.[AddressID]
 -- WHERE ManufactureID = 457068
 -- WHERE AD.CompanyName IS NULL
@@ -353,6 +356,59 @@ GROUP BY
     ,[OperatorID]
     ,[Waybills]
 
+-- Eliminar filas totalmente vacias (RO sin match en VW_EORO)
+DELETE FROM #TB_PPBU_SAM
+WHERE [ManufactureID] IS NULL
+  AND [MO]            IS NULL
+  AND [PPBU]          IS NULL
+  AND [Module]        IS NULL
+  AND [OperatorID]    IS NULL
+
+------------ Style y TransactionDate ---------------
+-- Style: se obtiene por la MO -> OrderItems -> Styles
+UPDATE P SET
+    [Style] = ST.[StyleNumber]
+FROM #TB_PPBU_SAM AS P
+INNER JOIN [LCA].[dbo].[ManufactureOrders]  AS MO WITH(NOLOCK) ON P.[ManufactureID]     = MO.[ManufactureID]
+INNER JOIN [LCA].[dbo].[OrderItems]         AS OI WITH(NOLOCK) ON MO.[FirstOrderItemID] = OI.[OrderItemID]
+INNER JOIN [LCA].[dbo].[Styles]             AS ST WITH(NOLOCK) ON OI.[StyleID]          = ST.[StyleID]
+
+-- Respaldo: Style del Anexo de Facturacion
+UPDATE P SET
+    [Style] = A.[Style]
+FROM #TB_PPBU_SAM AS P
+INNER JOIN
+(
+    SELECT [ManufactureID], [Style] = MAX([Style])
+    FROM #TB_AnexoFacturacion_SAM
+    GROUP BY [ManufactureID]
+) AS A ON P.[ManufactureID] = A.[ManufactureID]
+WHERE P.[Style] IS NULL
+
+-- MO sin PPBU/Bundles de Finish Sewing (ej. RO): ultima fecha de ChangeLog de todas las transacciones de sus Bundles
+UPDATE P SET
+    [TransactionDate] = A.[LastChangeDate]
+FROM #TB_PPBU_SAM AS P
+INNER JOIN
+(
+    SELECT
+         [ManufactureID]    = BD.[ManufactureID]
+        ,[LastChangeDate]   = CAST(MAX(CHL.[ChangeDate]) AS DATE)
+    FROM [LCA].[dbo].[Bundles]                  AS BD  WITH(NOLOCK)
+    INNER JOIN [LCA].[dbo].[WorkTransactions]   AS WT  WITH(NOLOCK) ON BD.[BundleID]     = WT.[BundleID]
+    INNER JOIN [LCA].[dbo].[ChangeLog]          AS CHL WITH(NOLOCK) ON WT.[ChangeLogID]  = CHL.[ChangeLogID]
+    WHERE BD.[ManufactureID] IN (SELECT [ManufactureID] FROM #TB_PPBU_SAM WHERE [TransactionDate] IS NULL)
+    GROUP BY BD.[ManufactureID]
+) AS A ON P.[ManufactureID] = A.[ManufactureID]
+WHERE P.[TransactionDate] IS NULL
+
+-- Las que sigan NULL: MaterialDate de ManufactureOrders
+UPDATE P SET
+    [TransactionDate] = CAST(MO.[MaterialDate] AS DATE)
+FROM #TB_PPBU_SAM AS P
+INNER JOIN [LCA].[dbo].[ManufactureOrders] AS MO WITH(NOLOCK) ON P.[ManufactureID] = MO.[ManufactureID]
+WHERE P.[TransactionDate] IS NULL
+
 ------------ 2026 09 21 Actualizacion de SewingLabor_SAM y SewingLaborExpected_SAM en Anexo Facturacion --------------- AGREGADO POR RR
 			SELECT
 				 [StyleID]		= STT.StyleID
@@ -496,17 +552,34 @@ GROUP BY
             ,Total_SewingLaborExpected_SAM  = [SewingLaborExpected_SAM] * QtyTransactions
         FROM #TB_PPBU_SAM AS AF
 
+
+
 ------------ Carga de tabla final en server 93 para PBI ---------------
-DROP TABLE IF EXISTS [192.168.1.93].[AppsLCA].[dbo].[PBI_Billing_Data_SAM]
+-- DROP TABLE / SELECT INTO / TRUNCATE no admiten nombres de 4 partes (linked server).
+-- La tabla se crea en el 93 con EXEC ... AT (requiere RPC Out en el linked server) solo si no existe.
+-- Si RPC Out esta desactivado, ejecutar el CREATE TABLE de abajo directamente en el server 93.
+EXEC('
+IF OBJECT_ID(''[AppsLCA].[dbo].[PBI_Billing_Data_SAM]'') IS NULL
+CREATE TABLE [AppsLCA].[dbo].[PBI_Billing_Data_SAM]
+(
+     [ManufactureID]                 INT            NULL
+    ,[MO]                            NVARCHAR(100)  NULL
+    ,[Qty]                           DECIMAL(18,4)  NULL
+    ,[PPBU]                          VARCHAR(20)    NULL
+    ,[Module]                        NVARCHAR(100)  NULL
+    ,[OperatorID]                    INT            NULL
+    ,[QtyTransactions]               DECIMAL(18,4)  NULL
+    ,[Waybills]                      NVARCHAR(MAX)  NULL
+    ,[SewingLabor_SAM]               DECIMAL(18,4)  NULL
+    ,[SewingLaborExpected_SAM]       DECIMAL(18,4)  NULL
+    ,[Total_SewingLabor_SAM]         DECIMAL(18,4)  NULL
+    ,[Total_SewingLaborExpected_SAM] DECIMAL(18,4)  NULL
+    ,[Style]                         NVARCHAR(100)  NULL
+    ,[TransactionDate]               DATE           NULL
+    ,[InsertDate]                    DATETIME       NULL
+)') AT [192.168.1.93]
 
-SELECT
-        *
-    ,[InsertDate] = GETDATE()
-INTO [192.168.1.93].[AppsLCA].[dbo].[PBI_Billing_Data_SAM]
-FROM #TB_PPBU_SAM
-WHERE 1 = 0
-
-TRUNCATE TABLE [192.168.1.93].[AppsLCA].[dbo].[PBI_Billing_Data_SAM]
+DELETE FROM [192.168.1.93].[AppsLCA].[dbo].[PBI_Billing_Data_SAM]
 
 INSERT INTO [192.168.1.93].[AppsLCA].[dbo].[PBI_Billing_Data_SAM]
 (
@@ -522,6 +595,8 @@ INSERT INTO [192.168.1.93].[AppsLCA].[dbo].[PBI_Billing_Data_SAM]
     ,[SewingLaborExpected_SAM]
     ,[Total_SewingLabor_SAM]
     ,[Total_SewingLaborExpected_SAM]
+    ,[Style]
+    ,[TransactionDate]
     ,[InsertDate]
 )
 SELECT
@@ -537,6 +612,8 @@ SELECT
     ,[SewingLaborExpected_SAM]
     ,[Total_SewingLabor_SAM]
     ,[Total_SewingLaborExpected_SAM]
+    ,[Style]
+    ,[TransactionDate]
     ,GETDATE()
 FROM #TB_PPBU_SAM
 

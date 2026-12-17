@@ -21,7 +21,8 @@ SELECT DISTINCT
 	,od.OrderID
 	,od.PONumber
 INTO #ORDERS
-FROM (SELECT StatusID FROM [192.168.1.53].LCA.dbo.StatusNames sn with (nolock) WHERE StatusID in (40,51,53,55,78,90)) AS SN
+-- FROM (SELECT StatusID FROM [192.168.1.53].LCA.dbo.StatusNames sn with (nolock) WHERE StatusID in (40,51,53,55,78,90)) AS SN
+FROM (SELECT StatusID FROM [192.168.1.53].LCA.dbo.StatusNames sn with (nolock) WHERE StatusID in (40,51,53,55,78)) AS SN
 INNER JOIN
 [192.168.1.53].LCA.dbo.ManufactureOrders mo WITH (NOLOCK)
 ON SN.StatusID = MO.StatusID
@@ -170,8 +171,10 @@ INNER JOIN
 						
 						WHEN AppliqueMaterial = 'Canvas' THEN CONCAT(CAST(Num_Applique as VARCHAR),CodeStitches)
 						WHEN AppliqueMaterial = 'Foam' THEN CONCAT(CAST(Num_Applique as VARCHAR),CodeStitches)
+						ELSE CodeStitches
 						
 					END AS Code
+					
 				FROM
 					(
 						SELECT DISTINCT 
@@ -179,7 +182,7 @@ INNER JOIN
 							,VVLA.[Location]
 							,StitchCount
 							,CASE 
-								WHEN LAM.AppliqueMaterial = 'Direct' THEN
+								WHEN LAM.AppliqueMaterial = 'Direct' AND ECC.MaterialApplique IS NULL THEN
 									CASE
 										WHEN StitchCount >= 0 AND StitchCount <= 5000 THEN 'A'
 										WHEN StitchCount >= 5001 AND StitchCount <= 10000 THEN 'B'
@@ -191,6 +194,27 @@ INNER JOIN
 										WHEN StitchCount >= 35001 AND StitchCount <= 40000 THEN 'H'
 										WHEN StitchCount >= 40001 AND StitchCount <= 45000 THEN 'I'
 										WHEN StitchCount >= 45001 THEN 'J'
+									END
+								WHEN ECC.Code IS NOT NULL AND ECC.Code NOT LIKE 'CL%' THEN
+									CASE 
+										WHEN CAST (StitchCount as INT) >= 0 and CAST (StitchCount as INT) <= 2000 
+										THEN 'APP-'+ VVLA.LogoStyle + '2'
+										WHEN CAST (StitchCount as INT) >= 2001 and CAST (StitchCount as INT) <= 4000 
+										THEN 'APP-'+ VVLA.LogoStyle + '4'
+										WHEN CAST (StitchCount as INT) >= 4001 and CAST (StitchCount as INT) <= 6000 
+										THEN 'APP-'+ VVLA.LogoStyle + '6'
+										WHEN CAST (StitchCount as INT) >= 6001 and CAST (StitchCount as INT) <= 8000 
+										THEN 'APP-'+ VVLA.LogoStyle + '8'
+										WHEN CAST (StitchCount as INT) >= 8001 and CAST (StitchCount as INT) <= 10000 
+										THEN 'APP-'+ VVLA.LogoStyle + '10'
+										WHEN CAST (StitchCount as INT) >= 10001 and CAST (StitchCount as INT) <= 12000 
+										THEN 'APP-'+ VVLA.LogoStyle + '12'
+										WHEN CAST (StitchCount as INT) >= 12001 and CAST (StitchCount as INT) <= 14000 
+										THEN 'APP-'+ VVLA.LogoStyle + '14'
+										WHEN CAST (StitchCount as INT) >= 14001 and CAST (StitchCount as INT) <= 16000 
+										THEN 'APP-'+ VVLA.LogoStyle + '16'
+										WHEN StitchCount IS NULL THEN VVLA.LogoStyle
+										ELSE 'APP-'+ VVLA.LogoStyle + '16'
 									END
 								WHEN LAM.AppliqueMaterial = 'Jersey' THEN
 									CASE
@@ -244,12 +268,13 @@ INNER JOIN
 										WHEN StitchCount >= 35001 AND StitchCount <= 40000 THEN 'HFO'
 										WHEN StitchCount >= 40001 AND StitchCount <= 45000 THEN 'IFO'
 										WHEN StitchCount >= 45001 AND StitchCount <= 50000 THEN 'JFO'
-									END
+									END								
 							 END AS CodeStitches
 							,EmbType
 							,VVLA.LogoStyle
 							,App_Mat.AppliqueColor
-							,LAM.AppliqueMaterial
+							,IIF(ECC.Code IS NOT NULL,ECC.Category,LAM.AppliqueMaterial) AS AppliqueMaterial
+							-- ,LAM.AppliqueMaterial
 							,App_Mat.Num_Applique
 						FROM #APPLIQUE AS VVLA WITH(NOLOCK)
 						
@@ -283,8 +308,9 @@ INNER JOIN
 								,[Location]
 						) AS App_Mat ON VVLA.ItemDetailID = App_Mat.ItemDetailID AND VVLA.[Location] = App_Mat.[Location]
 						LEFT JOIN [AppsLCA].[dbo].[PBI_EMB_LogoApliqueMaterial] AS LAM WITH(NOLOCK) ON VVLA.LogoStyle = LAM.LogoStyle
+						LEFT JOIN [AppsLCA].[dbo].[PBI_EMH_CodeClasif] AS ECC WITH(NOLOCK) ON VVLA.[LogoStyle] = ECC.[Code] --AND ECC.Category = 'Patch'
 						where (LogoStyleName NOT LIKE '%Screen Print%' AND LogoStyleName NOT LIKE '%Over Print%' AND LogoStyleName <> 'Sublimation' AND LogoStyleName NOT LIKE '%High Definition Print%' AND LogoStyleName <> 'Direct White Label') 
-						-- AND VVLA.ItemDetailID = 5974893
+						-- AND VVLA.ItemDetailID = 6387163
 						
 					) TB_Ini
 				
@@ -345,7 +371,11 @@ INNER JOIN
 					(
 						SELECT DISTINCT
 							 VVLA.ItemDetailID
-							,IIF(LG.OrderType IS NULL, 'TBD', LG.OrderType) AS OrderType
+							-- ,IIF(LG.OrderType IS NULL, 'TBD', LG.OrderType) AS OrderType
+							,CASE 
+								WHEN LG.LogoStyle IN ('CL','CLS') THEN ''
+								ELSE IIF(LG.OrderType IS NULL, 'TBD', LG.OrderType)
+								END AS OrderType
 						FROM #APPLIQUE AS VVLA WITH(NOLOCK)
 						LEFT JOIN OPENQUERY([MARIADB],'SELECT LogoStyle, OrderTypeDescription AS OrderType FROM wordpress.L2Brands_LogoStyle') AS LG ON VVLA.LogoStyle = LG.LogoStyle
 						--ORDER BY ItemDetailID
@@ -393,8 +423,9 @@ GROUP BY
 
 SELECT
 *
-INTO #TB_CodesEmb
+-- INTO #TB_CodesEmb
 FROM #TB_Final
+return
 
  SELECT DISTINCT
 	 OD.OrderID

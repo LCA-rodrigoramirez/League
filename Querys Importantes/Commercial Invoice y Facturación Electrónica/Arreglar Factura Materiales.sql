@@ -7,12 +7,12 @@ SELECT DISTINCT
 
 UPDATE fd SET
 	 fd.G_Weight = PPM.ContainerWeight
-	,fd.N_Weight = PPM.ContainerWeight - 1.27
+-- 	,fd.N_Weight = PPM.ContainerWeight - 1.27
 -- SELECT SUM(cast(TotalCost as decimal(10,2)))	
 FROM ImportExport_FET_Header as fh
 INNER JOIN ImportExport_FET_Details as fd ON fh.ID = fd.ID
 INNER JOIN LCA.dboReaders.VW_PTL_Transactions_Fabric AS PPM ON fh.Container = PPM.ContainerCode
-WHERE Waybill = 'SALE-FABRIC20260306'
+WHERE Waybill = 'DEV-FABRIC20261208'
 
 SELECT AF.Container,AF.Qty,AF.Total$,AF.Price,MatDet.Quantity,MatDet.TotalCost,MatDet.UnitCost
 ,AF.Gross_Weight_kgs

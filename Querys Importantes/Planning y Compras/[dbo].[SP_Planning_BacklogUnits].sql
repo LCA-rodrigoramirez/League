@@ -1,6 +1,6 @@
 ﻿USE [AppsLCA]
 GO
-/****** Object:  StoredProcedure [dbo].[SP_Planning_BacklogUnits]    Script Date: 17/08/2026 08:44:44 a. m. ******/
+/****** Object:  StoredProcedure [dbo].[SP_Planning_BacklogUnits]    Script Date: 23/11/2026 09:54:31 a. m. ******/
 SET ANSI_NULLS ON
 GO
 SET QUOTED_IDENTIFIER ON
@@ -19,13 +19,14 @@ BEGIN
     -- -- -- -- -- PRUEBA RAPIDA (DESCOMENTAR PARA PROBAR)
     -- -- -- -- -- =========================================================================================================
     -- DECLARE @process   VARCHAR(MAX)
-    -- DECLARE @data      NVARCHAR(MAX)
+    -- DECLARE @data       NVARCHAR(MAX)
+    -- -- DECLARE @C:\Users\jose.hernandez\OneDrive - L2 Brands\Documents\DatosLCA\Querys\WorkSQLQueries\Planning\[dbo].[SP_Planning_BacklogUnits].sqldata      NVARCHAR(MAX)
     -- DECLARE @NoSelect  BIT = 0
     -- DECLARE @otherData NVARCHAR(MAX)
 
     -- SET @process = 'dispatchinventory.run'
     -- SET @data = '{
-    --   "key":"TEST-20260817_0001"
+    --   "key":"TEST-20261002_0001"
     --   ,"reserveUnits":true
     --   ,"runDate":"ReqShip"
     -- }'
@@ -52,7 +53,42 @@ BEGIN
     -- "runDate":"DocDate"             -> [Doc Date]
     -- "runDate":"CustDueDate"         -> [Cust Due Date]
     -- "runDate":"OriginalRequestDate" -> [Original Request Date]
-    
+
+    -- -- -- -- -- =========================================================================================================
+    -- -- -- -- -- PRUEBA RAPIDA -- TB_Backlog_Parameters_OrdersDispatch (Tool Settings "Run Samples")
+    -- -- -- -- -- =========================================================================================================
+    -- SET @process = 'backlogparameters.ordersdispatch.lookupuser'
+    -- SET @data = '{"userCode":"001"}'
+
+    -- SET @process = 'backlogparameters.ordersdispatch.validateuser'
+    -- SET @data = '{"userCode":"001","pin":"1234"}'
+
+    -- SET @process = 'backlogparameters.ordersdispatch.list'
+    -- SET @data = '{}'
+
+    -- SET @process = 'backlogparameters.ordersdispatch.preview'
+    -- SET @data = '{"mos":["EO5935782-441","EO5934609-869","EO5859406-315","EO5859409-485"]}'
+
+    -- SET @process = 'backlogparameters.ordersdispatch.upload'
+    -- SET @data = '{
+    --   "mos":["EO5935782-441","EO5934609-869","EO5859406-315","EO5859409-485"]
+    --   ,"note":"Samples 20260817"
+    --   ,"userCode":"001"
+    --   ,"pin":"1234"
+    -- }'
+
+    -- SET @process = 'dispatchinventory.run'
+    -- SET @data = '{
+    --   "key":"TEST-20260817_0002"
+    --   ,"reserveUnits":true
+    --   ,"runDate":"ReqShip"
+    --   ,"flagDispatchSamples":true
+    --   ,"DetailStatusZero":true
+    -- }'
+
+    -- "DetailStatusZero":true -> filtra @json_Backlog dejando solo filas con
+    --                            #TB_BACKLOG_FINAL.[Status] (A.[L2_Status]) = 0
+
     
     -- -- -- -- -- EXEC [dbo].[SP_Planning_DispatchInventory]
     -- -- -- -- --      @process   = @processTest
@@ -84,11 +120,20 @@ BEGIN
     DECLARE @ProcessNameListLastBU   VARCHAR(150) = 'backlogparameters.lastbucket.list'
     DECLARE @ProcessNameValidateUserLastBU VARCHAR(150) = 'backlogparameters.lastbucket.validateuser'
     DECLARE @ProcessNameLookupUserLastBU   VARCHAR(150) = 'backlogparameters.lastbucket.lookupuser'
+    DECLARE @ProcessNameLookupUserOrdersDispatch   VARCHAR(150) = 'backlogparameters.ordersdispatch.lookupuser'
+    DECLARE @ProcessNameValidateUserOrdersDispatch VARCHAR(150) = 'backlogparameters.ordersdispatch.validateuser'
+    DECLARE @ProcessNameListOrdersDispatch         VARCHAR(150) = 'backlogparameters.ordersdispatch.list'
+    DECLARE @ProcessNamePreviewOrdersDispatch      VARCHAR(150) = 'backlogparameters.ordersdispatch.preview'
+    DECLARE @ProcessNameUploadOrdersDispatch       VARCHAR(150) = 'backlogparameters.ordersdispatch.upload'
     DECLARE @KeyGenerated       VARCHAR(200)
     DECLARE @TestData           BIT = 0
     DECLARE @FlagBacklog         BIT = 0
     DECLARE @RunDate             VARCHAR(50) = 'ReqShip'
     DECLARE @flagDispatchSamples BIT = 0
+    DECLARE @DetailStatusZero    BIT = 0
+    -- Req Ship ShipTo=Hanover (pedido Rogelio 2026-09-21): solo con @RunDate = 'ReqShip', a las ordenes ShipTo = 'Hanover'
+    -- se les resta esta cantidad de dias a la fecha Req Ship (DueDate/RunDate del backlog y RunDate del dispatch).
+    DECLARE @HanoverReqShipDays  INT = 14
 
     SET @messageData = '[]'
     SET @result      = '[]'
@@ -97,7 +142,7 @@ BEGIN
 
     BEGIN TRY
         -- DROP TABLE #TB_FINAL_PROC_ORDENES_DEMAND
-        IF ISNULL(@process,'') NOT IN (@ProcessName, @ProcessNameUploadLastBU, @ProcessNameListLastBU, @ProcessNameValidateUserLastBU, @ProcessNameLookupUserLastBU)
+        IF ISNULL(@process,'') NOT IN (@ProcessName, @ProcessNameUploadLastBU, @ProcessNameListLastBU, @ProcessNameValidateUserLastBU, @ProcessNameLookupUserLastBU, @ProcessNameLookupUserOrdersDispatch, @ProcessNameValidateUserOrdersDispatch, @ProcessNameListOrdersDispatch, @ProcessNamePreviewOrdersDispatch, @ProcessNameUploadOrdersDispatch)
         BEGIN
             SET @error = 1
             SET @message = CONCAT('Proceso no soportado: ',ISNULL(@process,''))
@@ -265,7 +310,253 @@ BEGIN
             GOTO EndProcedureDispatchInventory
         END
         -- ====================================================================================================================
-        -- FIN PROCESOS INDEPENDIENTES TB_Backlog_Parameters_LastBucket -- continua el flujo principal 'dispatchinventory.run'
+        -- FIN PROCESOS INDEPENDIENTES TB_Backlog_Parameters_LastBucket
+        -- ====================================================================================================================
+
+        -- ====================================================================================================================
+        -- PROCESOS INDEPENDIENTES: mantenimiento de [AppsLCA].[dbo].[TB_Backlog_Parameters_OrdersDispatch]
+        -- (lista de MO "samples" para correr 'dispatchinventory.run' con flagDispatchSamples=1, cargada por el
+        -- usuario via Tool Settings). No dependen de @KeyGenerated/TB_Global_Process -- responden sincrono y
+        -- salen antes del flujo principal. Requieren permiso [PID_InventoryUsers].[backlogRunSamples] = 1.
+        -- A diferencia de TB_Backlog_Parameters_LastBucket, esta pantalla exige validar usuario+PIN ANTES de
+        -- mostrar cualquier contenido (el cliente no llama .list/.preview hasta pasar .validateuser).
+        -- ====================================================================================================================
+        IF @process IN (@ProcessNameListOrdersDispatch, @ProcessNamePreviewOrdersDispatch, @ProcessNameUploadOrdersDispatch)
+           AND OBJECT_ID('[AppsLCA].[dbo].[TB_Backlog_Parameters_OrdersDispatch]','U') IS NULL
+        BEGIN
+            SET @error = 1
+            SET @message = 'No existe [AppsLCA].[dbo].[TB_Backlog_Parameters_OrdersDispatch]. Ejecuta primero el script de creacion de tabla.'
+            GOTO EndProcedureDispatchInventory
+        END
+
+        IF @process IN (@ProcessNameUploadOrdersDispatch, @ProcessNameValidateUserOrdersDispatch, @ProcessNameLookupUserOrdersDispatch)
+           AND OBJECT_ID('[AppsLCA].[dbo].[PID_InventoryUsers]','U') IS NULL
+        BEGIN
+            SET @error = 1
+            SET @message = 'No existe [AppsLCA].[dbo].[PID_InventoryUsers].'
+            GOTO EndProcedureDispatchInventory
+        END
+
+        -- Solo-nombre: consulta liviana SIN PIN, unicamente para mostrarle al usuario "encontrado" en vivo
+        -- mientras escribe el codigo en el Tool Settings. NO es autenticacion -- el .validateuser/.upload
+        -- reales siempre re-validan con PIN mas abajo.
+        IF @process = @ProcessNameLookupUserOrdersDispatch
+        BEGIN
+            DECLARE @vUserCodeLookupOD VARCHAR(10)  = NULLIF(LTRIM(RTRIM(JSON_VALUE(@data,'$.userCode'))),'')
+            DECLARE @vUserNameLookupOD VARCHAR(200) = NULL
+
+            IF @vUserCodeLookupOD IS NOT NULL
+            BEGIN
+                SELECT @vUserNameLookupOD = [userName]
+                FROM [AppsLCA].[dbo].[PID_InventoryUsers] WITH (NOLOCK)
+                WHERE [status]             = 1
+                  AND [backlogRunSamples]  = 1
+                  AND [user]               = @vUserCodeLookupOD
+            END
+
+            SET @message = 'OK'
+            SET @result = (SELECT [UserCode] = @vUserCodeLookupOD, [UserName] = @vUserNameLookupOD FOR JSON PATH)
+            GOTO EndProcedureDispatchInventory
+        END
+
+        -- Validacion de acceso (codigo de usuario + PIN) contra [AppsLCA].[dbo].[PID_InventoryUsers]: el
+        -- usuario debe existir, estar activo (status = 1) y tener permiso (backlogRunSamples = 1). Se usa
+        -- tanto para el "Enter" que desbloquea la pantalla del Tool Settings (validateuser) como, de nuevo,
+        -- dentro del propio upload (defensa en profundidad: no confiar solo en la validacion del cliente).
+        IF @process IN (@ProcessNameValidateUserOrdersDispatch, @ProcessNameUploadOrdersDispatch)
+        BEGIN
+            DECLARE @vUserCodeOD VARCHAR(10)  = NULLIF(LTRIM(RTRIM(JSON_VALUE(@data,'$.userCode'))),'')
+            DECLARE @vPinOD      VARCHAR(200) = NULLIF(LTRIM(RTRIM(JSON_VALUE(@data,'$.pin'))),'')
+
+            IF @vUserCodeOD IS NULL OR @vPinOD IS NULL
+            BEGIN
+                SET @error = 1
+                SET @message = 'Se requiere codigo de usuario y PIN.'
+                GOTO EndProcedureDispatchInventory
+            END
+
+            DECLARE @vUserNameOD VARCHAR(200) = (
+                SELECT [userName]
+                FROM [AppsLCA].[dbo].[PID_InventoryUsers] WITH (NOLOCK)
+                WHERE [status]             = 1
+                  AND [backlogRunSamples]  = 1
+                  AND [user]               = @vUserCodeOD
+                  AND [pin]                = @vPinOD
+            )
+
+            IF @vUserNameOD IS NULL
+            BEGIN
+                SET @error = 1
+                SET @message = 'Codigo de usuario o PIN incorrecto, o usuario sin permiso para correr Backlog Samples.'
+                GOTO EndProcedureDispatchInventory
+            END
+        END
+
+        IF @process = @ProcessNameValidateUserOrdersDispatch
+        BEGIN
+            SET @message = CONCAT('Usuario valido: ', @vUserNameOD)
+            SET @result = (SELECT [UserCode] = @vUserCodeOD, [UserName] = @vUserNameOD FOR JSON PATH)
+            GOTO EndProcedureDispatchInventory
+        END
+
+        IF @process = @ProcessNameListOrdersDispatch
+        BEGIN
+            SET @result = (
+                SELECT [ID],[ItemDetailID],[MO],[ManufactureID],[Note],[Status],[created_at],[updated_at]
+                FROM [AppsLCA].[dbo].[TB_Backlog_Parameters_OrdersDispatch] WITH (NOLOCK)
+                WHERE [Status] = 1
+                ORDER BY [MO]
+                FOR JSON PATH
+            )
+            SET @message = 'OK'
+            GOTO EndProcedureDispatchInventory
+        END
+
+        -- Resuelve un arreglo de MO (data.mos, strings) contra LCA..ManufactureOrders/ManufactureDetails/Orders.
+        -- Comparte esta misma resolucion .preview (solo lectura, para mostrarle al usuario que matchea antes de
+        -- confirmar) y .upload (que la vuelve a correr server-side, nunca confia en lo que mando el cliente).
+        IF @process IN (@ProcessNamePreviewOrdersDispatch, @ProcessNameUploadOrdersDispatch)
+        BEGIN
+            DECLARE @mosJsonOD NVARCHAR(MAX) = JSON_QUERY(@data,'$.mos')
+            IF @mosJsonOD IS NULL OR ISJSON(@mosJsonOD) = 0
+            BEGIN
+                SET @error = 1
+                SET @message = 'No se recibio un arreglo valido en data.mos.'
+                GOTO EndProcedureDispatchInventory
+            END
+
+            DROP TABLE IF EXISTS #tb_mo_filter_samples
+            SELECT DISTINCT [MO] = LTRIM(RTRIM(J.[MO]))
+            INTO #tb_mo_filter_samples
+            FROM OPENJSON(@mosJsonOD) WITH ([MO] VARCHAR(100) '$') AS J
+            WHERE NULLIF(LTRIM(RTRIM(J.[MO])),'') IS NOT NULL
+
+            DECLARE @vMOsReceivedOD INT = (SELECT COUNT(*) FROM #tb_mo_filter_samples)
+
+            IF @vMOsReceivedOD = 0
+            BEGIN
+                SET @error = 1
+                SET @message = 'El archivo no contiene MO validas.'
+                GOTO EndProcedureDispatchInventory
+            END
+
+            -- Misma query que el usuario valido manualmente contra LCA para resolver ItemDetailID/ManufactureID
+            -- a partir de la MO.
+            DROP TABLE IF EXISTS #TB_OrdersDispatch_Resolved
+            SELECT
+                 [ItemDetailID]             = CASE
+                                                    WHEN ( Ord.[PONumber] LIKE 'ORD-PO%') THEN
+                                                        NULL
+                                                    WHEN ( Ord.[PONumber] LIKE 'ORD-%') AND ( ISNUMERIC ( REPLACE ( Ord.[PONumber],'ORD-','') ) = 1)  THEN
+                                                        TRY_CAST(REPLACE ( Ord.[PONumber],'ORD-','') AS BIGINT)
+                                                    WHEN ( Ord.[PONumber] LIKE 'ORD%') AND (ISNUMERIC(Ord.Comments6) = 1 ) THEN
+                                                        TRY_CAST(Ord.[Comments6] AS BIGINT)
+                                                    ELSE
+                                                        NULL
+                                                    END
+                ,[MO]                        = MO.[ManufactureNumber]
+                ,[ManufactureID]             = MO.[ManufactureID]
+                ,[PONumber]                  = Ord.[PONumber]
+            INTO #TB_OrdersDispatch_Resolved
+            FROM #tb_mo_filter_samples as s
+            INNER JOIN [LCA].[dbo].ManufactureOrders  AS MO   WITH(NOLOCK) ON s.MO = MO.ManufactureNumber AND MO.StatusID <90
+            INNER JOIN [LCA].[dbo].OrderItems         AS OI   WITH(NOLOCK) ON MO.FirstOrderItemID = OI.OrderItemID
+            -- INNER JOIN [LCA].[dbo].ManufactureDetails AS md   WITH(NOLOCK) ON md.ManufactureID = MO.ManufactureID AND md.QuantityOrdered > 0
+            -- LEFT  JOIN [LCA].[dbo].FinishedGoods      AS fg   WITH(NOLOCK) ON fg.FinishedGoodsID = md.FinishedGoodsID
+            -- LEFT  JOIN [LCA].[dbo].StyleColors        AS stc  WITH(NOLOCK) ON stc.StyleColorID = fg.StyleColorID
+            -- LEFT  JOIN [LCA].[dbo].Styles             AS st   WITH(NOLOCK) ON st.StyleID = fg.StyleID
+            -- LEFT  JOIN [LCA].[dbo].Seasons            AS seas WITH(NOLOCK) ON seas.SeasonID = st.SeasonID
+            LEFT  JOIN [LCA].[dbo].Orders             AS Ord  WITH(NOLOCK) ON OI.OrderID = Ord.OrderID
+
+            DROP TABLE IF EXISTS #TB_OrdersDispatch_Unmatched
+            SELECT [MO] = f.[MO]
+            INTO #TB_OrdersDispatch_Unmatched
+            FROM #tb_mo_filter_samples AS f
+            WHERE NOT EXISTS (SELECT 1 FROM #TB_OrdersDispatch_Resolved AS r WHERE r.[MO] = f.[MO])
+
+            DECLARE @vMOsMatchedOD   INT = (SELECT COUNT(*) FROM #TB_OrdersDispatch_Resolved)
+            DECLARE @vMOsUnmatchedOD INT = (SELECT COUNT(*) FROM #TB_OrdersDispatch_Unmatched)
+        END
+
+        IF @process = @ProcessNamePreviewOrdersDispatch
+        BEGIN
+            SET @message = 'OK'
+            SET @result = (
+                SELECT
+                     [Matched]        = (SELECT [ItemDetailID],[MO],[ManufactureID],[PONumber] FROM #TB_OrdersDispatch_Resolved ORDER BY [MO] FOR JSON PATH)
+                    ,[Unmatched]      = (SELECT [MO] FROM #TB_OrdersDispatch_Unmatched ORDER BY [MO] FOR JSON PATH)
+                    ,[CountReceived]  = @vMOsReceivedOD
+                    ,[CountMatched]   = @vMOsMatchedOD
+                    ,[CountUnmatched] = @vMOsUnmatchedOD
+                FOR JSON PATH
+            )
+            GOTO EndProcedureDispatchInventory
+        END
+
+        IF @process = @ProcessNameUploadOrdersDispatch
+        BEGIN
+            -- Bloquea la carga completa si alguna MO del Excel no matcheo (sin cargas parciales).
+            IF @vMOsUnmatchedOD > 0
+            BEGIN
+                SET @error = 1
+                SET @message = CONCAT('Hay ',@vMOsUnmatchedOD,' MO que no se encontraron en LCA..ManufactureOrders. Revisa el archivo.')
+                SET @result = (SELECT [Unmatched] = (SELECT [MO] FROM #TB_OrdersDispatch_Unmatched ORDER BY [MO] FOR JSON PATH) FOR JSON PATH)
+                GOTO EndProcedureDispatchInventory
+            END
+
+            DECLARE @vNoteOD VARCHAR(200) = NULLIF(LTRIM(RTRIM(JSON_VALUE(@data,'$.note'))),'')
+            IF @vNoteOD IS NULL
+            BEGIN
+                SET @error = 1
+                SET @message = 'Se requiere un mensaje (Note) para esta carga.'
+                GOTO EndProcedureDispatchInventory
+            END
+
+            -- El mensaje/Note no debe repetirse en la tabla (identifica cada carga/lote de samples).
+            IF EXISTS (
+                SELECT 1 FROM [AppsLCA].[dbo].[TB_Backlog_Parameters_OrdersDispatch] WITH (NOLOCK)
+                WHERE LTRIM(RTRIM([Note])) = @vNoteOD
+            )
+            BEGIN
+                SET @error = 1
+                SET @message = 'Ese mensaje ya fue usado, ingresa uno distinto.'
+                GOTO EndProcedureDispatchInventory
+            END
+
+            DECLARE @vUpdatedAtOD DATETIME2 = SYSDATETIME() -- misma marca de tiempo para toda esta carga
+
+            BEGIN TRAN
+                -- Las MO previamente activas que ya NO vienen en este Excel quedan desactivadas (no se borran).
+                UPDATE [AppsLCA].[dbo].[TB_Backlog_Parameters_OrdersDispatch]
+                SET [Status] = 0, [updated_at] = @vUpdatedAtOD
+                WHERE [Status] = 1
+                  AND [ManufactureID] NOT IN (SELECT [ManufactureID] FROM #TB_OrdersDispatch_Resolved)
+                DECLARE @vRowsDeactivatedOD INT = @@ROWCOUNT
+
+                -- Las MO resueltas de este Excel quedan activas (Status = 1); MERGE por ManufactureID para no
+                -- duplicar filas si una MO ya existia (activa o desactivada) de una carga anterior.
+                MERGE [AppsLCA].[dbo].[TB_Backlog_Parameters_OrdersDispatch] AS T
+                USING #TB_OrdersDispatch_Resolved AS S
+                   ON T.[ManufactureID] = S.[ManufactureID]
+                WHEN MATCHED THEN
+                    UPDATE SET
+                         [MO]           = S.[MO]
+                        ,[ItemDetailID] = S.[ItemDetailID]
+                        ,[Note]         = @vNoteOD
+                        ,[Status]       = 1
+                        ,[updated_at]   = @vUpdatedAtOD
+                WHEN NOT MATCHED THEN
+                    INSERT ([ItemDetailID],[MO],[ManufactureID],[Note],[Status],[created_at],[updated_at])
+                    VALUES (S.[ItemDetailID], S.[MO], S.[ManufactureID], @vNoteOD, 1, @vUpdatedAtOD, @vUpdatedAtOD);
+                DECLARE @vRowsUpsertedOD INT = @@ROWCOUNT
+            COMMIT TRAN
+
+            SET @message = CONCAT('Carga completada por ',@vUserNameOD,'. Recibidas: ',@vMOsReceivedOD,', Actualizadas/Insertadas: ',@vRowsUpsertedOD,', Desactivadas: ',@vRowsDeactivatedOD,'.')
+            SET @result = (SELECT [RowsReceived]=@vMOsReceivedOD,[RowsMatched]=@vMOsMatchedOD,[RowsDeactivated]=@vRowsDeactivatedOD,[RowsUpserted]=@vRowsUpsertedOD,[Note]=@vNoteOD,[UpdatedBy]=@vUserNameOD,[UpdatedAt]=@vUpdatedAtOD FOR JSON PATH)
+            GOTO EndProcedureDispatchInventory
+        END
+        -- ====================================================================================================================
+        -- FIN PROCESOS INDEPENDIENTES TB_Backlog_Parameters_OrdersDispatch -- continua el flujo principal 'dispatchinventory.run'
         -- ====================================================================================================================
 
         SET @KeyGenerated = COALESCE(
@@ -278,6 +569,7 @@ BEGIN
         -- SET @FlagBacklog = ISNULL(TRY_CONVERT(BIT, JSON_VALUE(@data,'$.flag')),0)--------MEMIIN1194
         SET @RunDate             = ISNULL(NULLIF(LTRIM(RTRIM(JSON_VALUE(@data,'$.runDate'))),  ''), 'ReqShip')
         SET @flagDispatchSamples = ISNULL(TRY_CONVERT(BIT, JSON_VALUE(@data,'$.flagDispatchSamples')), 0)
+        SET @DetailStatusZero    = ISNULL(TRY_CONVERT(BIT, JSON_VALUE(@data,'$.DetailStatusZero')), 0)
 
         -- SELECT @FlagBacklog AS FLAGBACKLOG 
         -- RETURN
@@ -998,6 +1290,11 @@ BEGIN
                 ,[PromiseDate]           = CAST(NULL    AS DATE)
                 ,[InventoryDate]         = CAST(NULL    AS DATE)
                 ,[RunDate]               = CAST(NULL    AS DATE)
+                ,[DoNotOverShip]         = CAST(NULL    AS BIT)
+                ,[ShipExactQty]          = CAST(NULL    AS BIT)
+                ,[DoNotShipBeforeDate]   = CAST(NULL    AS DATE)
+                ,[ShipTo]                = CAST(NULL    AS NVARCHAR(200))
+                ,[ReqShipOriginal]       = CAST(NULL    AS DATE)        -- Req Ship original cuando se ajusto por ShipTo = 'Hanover' (NULL si no se ajusto)
             INTO #TB_FINAL_PROC_ORDENES_DEMAND
             FROM #TB_MOS_ORDENES_DEMAND_PIVOT AS TB_ALL_PIVOT
 
@@ -1196,7 +1493,75 @@ BEGIN
                     ,[Style]                    = B.[Style_Blank]
                 FROM #TB_FINAL_PROC_ORDENES_DEMAND         AS S
                 INNER JOIN #TB_LOOKUP_SALESSTYLE    AS B ON B.[ManufactureID] = S.[MO_ID]
-    
+
+                -- Req Ship ShipTo=Hanover (pedido Rogelio 2026-09-21): se carga ShipTo por ItemDetailID con el mismo origen que el backlog
+                -- (VW_view_qryLCA_Order_Export, y para los no encontrados VW_view_qryLCA_Order_Export_Logs del 192.168.1.93).
+                -- Solo en modo ReqShip, a las ordenes ShipTo = 'Hanover' se les resta @HanoverReqShipDays dias a RequiredDate
+                -- (guardando el original en ReqShipOriginal). Va ANTES de DiscardMPA y RunDate para que ambos usen la fecha ajustada.
+                PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         PROCEDIMIENTO PARA ORDENES ACTIVAS PARA DESPACHO. SHIPTO / REQSHIP HANOVER -',@HanoverReqShipDays,' DIAS')
+
+                DROP TABLE IF EXISTS #TB_LOOKUP_SHIPTO_DEMAND
+                CREATE TABLE #TB_LOOKUP_SHIPTO_DEMAND(
+                     [ItemDetailID]     INT
+                    ,[ShipTo]           NVARCHAR(200)
+                    ,[Insert_Time]      DATETIME
+                )
+
+                INSERT INTO #TB_LOOKUP_SHIPTO_DEMAND([ItemDetailID],[ShipTo],[Insert_Time])
+                SELECT
+                     LOGS.[ItemDetailID]
+                    ,LOGS.[Ship To]
+                    ,LOGS.[Insert_Time]
+                FROM #TB_GROUP_ITEMDETAILID_ORDENES_DEMAND AS G
+                INNER JOIN [AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export] AS LOGS WITH(NOLOCK) ON LOGS.[ItemDetailID] = G.[ItemDetailID]
+
+                DROP TABLE IF EXISTS #TB_GROUP_ITEMDETAILID_SHIPTO_MISSING
+                SELECT G.[ItemDetailID]
+                INTO #TB_GROUP_ITEMDETAILID_SHIPTO_MISSING
+                FROM #TB_GROUP_ITEMDETAILID_ORDENES_DEMAND AS G
+                WHERE NOT EXISTS (SELECT 1 FROM #TB_LOOKUP_SHIPTO_DEMAND AS L WHERE L.[ItemDetailID] = G.[ItemDetailID])
+
+                IF EXISTS (SELECT 1 FROM #TB_GROUP_ITEMDETAILID_SHIPTO_MISSING)
+                BEGIN
+                    DECLARE @idsShipToMissing NVARCHAR(MAX)
+                    SELECT @idsShipToMissing = STRING_AGG(CONVERT(NVARCHAR(MAX), [ItemDetailID]), ',') FROM #TB_GROUP_ITEMDETAILID_SHIPTO_MISSING
+
+                    DECLARE @sqlShipToMissing NVARCHAR(MAX) = '
+                        SELECT
+                             [ItemDetailID] = LOGS.[ItemDetailID]
+                            ,[ShipTo]       = LOGS.[Ship To]
+                            ,[Insert_Time]  = LOGS.[Insert_Time]
+                        FROM [192.168.1.93].[AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export_Logs] AS LOGS WITH(NOLOCK)
+                        WHERE LOGS.[ItemDetailID] IN (' + @idsShipToMissing + ')'
+
+                    INSERT INTO #TB_LOOKUP_SHIPTO_DEMAND([ItemDetailID],[ShipTo],[Insert_Time])
+                    EXEC (@sqlShipToMissing)
+                END
+
+                UPDATE S SET
+                    [ShipTo] = SH.[ShipTo]
+                FROM #TB_FINAL_PROC_ORDENES_DEMAND AS S
+                INNER JOIN (
+                    SELECT
+                         [ItemDetailID]
+                        ,[ShipTo]
+                        ,[RN] = ROW_NUMBER() OVER (PARTITION BY [ItemDetailID] ORDER BY [Insert_Time] DESC)
+                    FROM #TB_LOOKUP_SHIPTO_DEMAND
+                ) AS SH ON SH.[ItemDetailID] = S.[ItemDetailID] AND SH.[RN] = 1
+
+                IF @RunDate NOT IN ('DocDate','CustDueDate','OriginalRequestDate','PromiseDate')
+                BEGIN
+                    UPDATE S SET
+                         [ReqShipOriginal]  = S.[RequiredDate]
+                        ,[RequiredDate]     = DATEADD(DAY, -@HanoverReqShipDays, S.[RequiredDate])
+                    FROM #TB_FINAL_PROC_ORDENES_DEMAND AS S
+                    WHERE S.[ShipTo] = 'Hanover'
+                      AND S.[RequiredDate] IS NOT NULL
+                END
+
+                DROP TABLE IF EXISTS #TB_LOOKUP_SHIPTO_DEMAND
+                DROP TABLE IF EXISTS #TB_GROUP_ITEMDETAILID_SHIPTO_MISSING
+
                 UPDATE S SET
                      [L2_Color]                 = ISNULL(B.[Color], '')
                     ,[Validate_Color]           = IIF(S.[Color] <> ISNULL(B.[Color], ''),'Color not match','ok')
@@ -1213,12 +1578,18 @@ BEGIN
                                                                 WHEN 'CustDueDate'         THEN TRY_CAST(B.[CustDueDate]         AS DATE)
                                                                 WHEN 'OriginalRequestDate' THEN TRY_CAST(B.[OriginalRequestDate] AS DATE)
                                                                 WHEN 'PromiseDate'         THEN TRY_CAST(B.[PromiseDate]         AS DATE)
-                                                                ELSE                            B.[Req Ship]
+                                                                -- ReqShip: si la orden se ajusto por ShipTo = 'Hanover' (ReqShipOriginal no NULL) se compara la fecha ajustada.
+                                                                -- DATEDIFF(ReqShipOriginal, RequiredDate) = -@HanoverReqShipDays si se ajusto, NULL si no (-> 0 dias).
+                                                                -- Sin IIF/CASE a proposito: un IIF anidado aqui disparaba Msg 125 (CASE nested level 10) mas abajo en el SP.
+                                                                ELSE                            DATEADD(DAY, ISNULL(DATEDIFF(DAY, S.[ReqShipOriginal], S.[RequiredDate]), 0), B.[Req Ship])
                                                             END >= DATEADD(DAY, 21, GETDATE()) THEN 1
                                                         ELSE 0
                                                     END
                     ,[PromiseDate]              = TRY_CAST(B.[PromiseDate] AS DATE)
                     ,[InventoryDate]            = TRY_CAST(B.[InventoryDate] AS DATE)
+                    ,[DoNotOverShip]            = CAST(B.[DoNotOverShip] AS BIT)
+                    ,[ShipExactQty]             = CAST(B.[ShipExactQty] AS BIT)
+                    ,[DoNotShipBeforeDate]      = TRY_CAST(B.[DoNotShipBeforeDate] AS DATE)
                 FROM #TB_FINAL_PROC_ORDENES_DEMAND         AS S
                 INNER JOIN #TB_LOOKUP_ORD           AS B ON B.[ItemDetailID] = S.[ItemDetailID]
                 -- SELECT * fROM #TB_LOOKUP_ORD
@@ -1399,6 +1770,7 @@ BEGIN
                                     ELSE                            S.[RequiredDate]
                                 END
                 FROM #TB_FINAL_PROC_ORDENES_DEMAND AS S
+                -- (ReqShip) RunDate toma RequiredDate, que ya viene ajustado -@HanoverReqShipDays para ShipTo = 'Hanover' (ver bloque SHIPTO / REQSHIP HANOVER arriba)
 
             -----------UPDATE DE DATOS NECESARIOS PARA PLANIFICACION DE DESPACHO DE PRENDAS
 			-----------LIMPIEZA DE TABLAS TEMPORALES INTERMEDIAS (SE CONSERVA #TB_FINAL_PROC_ORDENES_DEMAND)
@@ -3081,6 +3453,8 @@ BEGIN
                 ,[PromiseDate]       = S.[PromiseDate]
                 ,[InventoryDate]     = S.[InventoryDate]
                 ,[RunDate]           = S.[RunDate]
+                ,[ShipTo]            = S.[ShipTo]
+                ,[ReqShipOriginal]   = S.[ReqShipOriginal]
             INTO #TB_DISPATCH_ORD_BASE
             FROM #TB_FINAL_PROC_ORDENES_DEMAND AS S
 
@@ -4443,6 +4817,8 @@ BEGIN
                 ,A.[PromiseDate]
                 ,A.[InventoryDate]
                 ,A.[RunDate]
+                ,[ShipTo]               = BASE_ORD.[ShipTo]
+                ,[ReqShipOriginal]      = BASE_ORD.[ReqShipOriginal]
             INTO #DispatchOrdersFromInventoryWIP
             FROM        #TB_DISPATCH_ALLOC_RAW          AS A
             INNER JOIN  #TB_DISPATCH_ORDER_OK           AS K    ON K.[OrderRow] = A.[OrderRow]
@@ -4539,6 +4915,8 @@ BEGIN
                 ,O.[PromiseDate]
                 ,O.[InventoryDate]
                 ,O.[RunDate]
+                ,O.[ShipTo]
+                ,O.[ReqShipOriginal]
             INTO #DispatchOrdersFromInventoryWIP_OrdersDispatched
             FROM        #TB_DISPATCH_ORD_BASE               AS O
             INNER JOIN  #TB_DISPATCH_ORDER_OK               AS K   ON K.[OrderRow] = O.[OrderRow]
@@ -4620,7 +4998,7 @@ BEGIN
             ,CTE_Reasons AS (
                 -- MPA despachada (inventario disponible): va a Discards con comment de despacho
                 SELECT
-                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate]
+                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate],O.[ShipTo],O.[ReqShipOriginal]
                     ,[CommentFinal]          = CAST(CASE
                                                   WHEN ISNULL(M.[IsVendorMixed],0) = 1 AND S.[TypeQuery] <> 1 THEN 'Dispatched MPA WIP Mixed vendor'
                                                   WHEN ISNULL(M.[IsVendorMixed],0) = 1                        THEN 'Dispatched MPA Mixed Vendor'
@@ -4645,7 +5023,7 @@ BEGIN
 
                 -- MPA no despachada (sin inventario): va a Discards con 'Not dispatched: MPA flag'
                 SELECT
-                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate]
+                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate],O.[ShipTo],O.[ReqShipOriginal]
                     ,[CommentFinal]          = CAST('Not dispatched: MPA flag' AS VARCHAR(255))
                     ,[CommentFinalNum]       = CAST(3 AS INT)
                     ,[CommentSizeMissing]    = CAST(NULL AS VARCHAR(255))
@@ -4662,7 +5040,7 @@ BEGIN
                 UNION ALL
 
                 SELECT
-                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate]
+                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate],O.[ShipTo],O.[ReqShipOriginal]
                     ,[CommentFinal] = CAST('Not dispatched: Suspend flag' AS VARCHAR(255))
                     ,[CommentFinalNum] = CAST(4 AS INT)
                     ,[CommentSizeMissing] = CAST(NULL AS VARCHAR(255))
@@ -4675,7 +5053,7 @@ BEGIN
                 UNION ALL
 
                 SELECT
-                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate]
+                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate],O.[ShipTo],O.[ReqShipOriginal]
                     ,[CommentFinal] = CAST('Not dispatched: inventory not enough by Style/Color (single-vendor and mixed)' AS VARCHAR(255))
                     ,[CommentFinalNum] = CAST(5 AS INT)
                     ,[CommentSizeMissing] = CAST(
@@ -4702,7 +5080,7 @@ BEGIN
                 UNION ALL
 
                 SELECT
-                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate]
+                     O.[OrderRow],O.[Style],O.[Color],O.[RequiredDate],O.[ordenEmb],O.[DocDate],O.[Cust Due Date],O.[Original Request Date],O.[OrderID],O.[PONumber],O.[CustomerOrder],O.[PWModulo],O.[QtyWithdraw],O.[MO],O.[MO_ID],O.[StatusOrder],O.[SKUStatus],O.[Status],O.[Season],O.[OrderTypeDescription],O.[ApplicationOrder],O.[MakeL2],O.[Make],O.[Validate_Color],O.[TypeEmbroidery],O.[APS],O.[Type],O.[Technique],O.[PriceCode],O.[PromiseDate],O.[InventoryDate],O.[RunDate],O.[ShipTo],O.[ReqShipOriginal]
                     ,[CommentFinal] = CAST('Not dispatched: inventory exhausted in FIFO sequence' AS VARCHAR(255))
                     ,[CommentFinalNum] = CAST(6 AS INT)
                     ,[CommentSizeMissing] = CAST(
@@ -4729,7 +5107,7 @@ BEGIN
                  [RowData] = ROW_NUMBER() OVER (
                                 ORDER BY [Style] ASC,[Color] ASC,[ordenEmb] ASC,[RunDate] ASC,[DocDate] ASC,[OrderID] ASC
                              )
-                ,[OrderRow],[Style],[Color],[RequiredDate],[ordenEmb],[DocDate],[Cust Due Date],[Original Request Date],[OrderID],[PONumber],[CustomerOrder],[PWModulo],[QtyWithdraw],[MO],[MO_ID],[StatusOrder],[SKUStatus],[Status],[Season],[OrderTypeDescription],[ApplicationOrder],[MakeL2],[Make],[CommentFinal],[CommentFinalNum],[CommentSizeMissing],[Inv_Pack_Date],[discard_by_percentage],[Validate_Color],[TypeEmbroidery],[APS],[Type],[Technique],[PriceCode],[PromiseDate],[InventoryDate],[RunDate]
+                ,[OrderRow],[Style],[Color],[RequiredDate],[ordenEmb],[DocDate],[Cust Due Date],[Original Request Date],[OrderID],[PONumber],[CustomerOrder],[PWModulo],[QtyWithdraw],[MO],[MO_ID],[StatusOrder],[SKUStatus],[Status],[Season],[OrderTypeDescription],[ApplicationOrder],[MakeL2],[Make],[CommentFinal],[CommentFinalNum],[CommentSizeMissing],[Inv_Pack_Date],[discard_by_percentage],[Validate_Color],[TypeEmbroidery],[APS],[Type],[Technique],[PriceCode],[PromiseDate],[InventoryDate],[RunDate],[ShipTo],[ReqShipOriginal]
             INTO #DispatchOrdersFromInventoryWIP_OrdersNotDispatched
             FROM (
                 SELECT
@@ -4842,7 +5220,7 @@ BEGIN
                 DECLARE @RowDataStartNotDispatched AS BIGINT = ISNULL((SELECT MAX([RowData]) FROM #DispatchOrdersFromInventoryWIP_OrdersNotDispatched),0)
 
                 INSERT INTO #DispatchOrdersFromInventoryWIP_OrdersNotDispatched (
-                     [RowData],[OrderRow],[Style],[Color],[RequiredDate],[ordenEmb],[DocDate],[OrderID],[PONumber],[CustomerOrder],[PWModulo],[QtyWithdraw],[MO],[MO_ID],[StatusOrder],[SKUStatus],[Status],[Season],[OrderTypeDescription],[ApplicationOrder],[MakeL2],[Make],[CommentFinal],[CommentFinalNum],[CommentSizeMissing],[Inv_Pack_Date],[discard_by_percentage],[Validate_Color],[TypeEmbroidery],[APS],[Type],[Technique],[RunDate]
+                     [RowData],[OrderRow],[Style],[Color],[RequiredDate],[ordenEmb],[DocDate],[OrderID],[PONumber],[CustomerOrder],[PWModulo],[QtyWithdraw],[MO],[MO_ID],[StatusOrder],[SKUStatus],[Status],[Season],[OrderTypeDescription],[ApplicationOrder],[MakeL2],[Make],[CommentFinal],[CommentFinalNum],[CommentSizeMissing],[Inv_Pack_Date],[discard_by_percentage],[Validate_Color],[TypeEmbroidery],[APS],[Type],[Technique],[RunDate],[ShipTo],[ReqShipOriginal]
                 )
                 SELECT
                      [RowData]         = @RowDataStartNotDispatched + ROW_NUMBER() OVER (
@@ -4886,6 +5264,8 @@ BEGIN
                     ,D.[Type]
                     ,D.[Technique]
                     ,D.[RunDate]
+                    ,D.[ShipTo]
+                    ,D.[ReqShipOriginal]
                 FROM        #DispatchOrdersFromInventoryWIP_OrdersDispatched    AS D
                 INNER JOIN  #TB_DISPATCH_ORD_MOVE_BY_CO                         AS M    ON M.[OrderRow] = D.[OrderRow]
                 INNER JOIN  #TB_DISPATCH_CO_PCT_FAIL                            AS F    ON F.[CustomerOrder] = D.[CustomerOrder]
@@ -5091,7 +5471,11 @@ BEGIN
                    FROM #DispatchOrdersFromInventoryWIP AS D
                    LEFT JOIN #TB_DISPATCH_ORD_BASE AS O
                         ON O.[OrderRow] = D.[OrderRow]
-                   WHERE D.[CommentFinal] = 'Dispatched'
+                   WHERE 
+                        (D.[CommentFinal] = 'Dispatched' AND @flagDispatchSamples = 0)
+                        OR
+                        ((D.[CommentFinal] = 'Dispatched' OR D.[CommentFinal] = 'Dispatched: mixed vendor') AND @flagDispatchSamples = 1)
+                        -- ((D.[CommentFinal] = 'Dispatched' ) AND @flagDispatchSamples = 1)
 
                 )
                 SELECT
@@ -5172,7 +5556,7 @@ BEGIN
                     ,[Season],[OrderTypeDescription],[ApplicationOrder],[MakeL2],[Make]
                     ,[CommentFinal],[CommentFinalNum],[CommentSizeMissing],[Inv_Pack_Date]
                     ,[discard_by_percentage],[Validate_Color],[TypeEmbroidery],[APS],[Type]
-                    ,[Technique],[PriceCode],[PromiseDate],[InventoryDate],[RunDate]
+                    ,[Technique],[PriceCode],[PromiseDate],[InventoryDate],[RunDate],[ShipTo],[ReqShipOriginal]
                 )
                 SELECT
                      [RowData]               = @RowDataStartND + ROW_NUMBER() OVER (ORDER BY D.[Style] ASC, D.[Color] ASC, D.[ordenEmb] ASC, D.[RequiredDate] ASC, D.[OrderID] ASC)
@@ -5213,6 +5597,8 @@ BEGIN
                     ,[PromiseDate]           = D.[PromiseDate]
                     ,[InventoryDate]         = D.[InventoryDate]
                     ,[RunDate]               = D.[RunDate]
+                    ,[ShipTo]                = D.[ShipTo]
+                    ,[ReqShipOriginal]       = D.[ReqShipOriginal]
                 FROM #TB_FINAL_PROC_ORDENES_DEMAND AS D
                 WHERE NOT EXISTS (
                     SELECT 1
@@ -5352,8 +5738,11 @@ BEGIN
                     ,[EmbHWDirect]           
                     ,[EmbHWPatch]            
                     ,[EmbHWHDP]              
-                    ,[EmbAppDirect]          
-                    ,[EmbAppLBA]             
+                    ,[EmbAppDirect]
+                    ,[EmbAppLBA]
+                    ,[DoNotOverShip]
+                    ,[ShipExactQty]
+                    ,[DoNotShipBeforeDate]
                 INTO #TB_BACKLOG_L2BRAND_ACTIVE
             FROM(
                 SELECT
@@ -5414,6 +5803,9 @@ BEGIN
                     ,[EmbHWHDP]                 = CAST(0 AS INT)
                     ,[EmbAppDirect]             = CAST(0 AS INT)
                     ,[EmbAppLBA]                = CAST(0 AS INT)
+                    ,[DoNotOverShip]            = CAST(NULL AS BIT)
+                    ,[ShipExactQty]             = CAST(NULL AS BIT)
+                    ,[DoNotShipBeforeDate]      = CAST(NULL AS DATE)
                 FROM [AppsLCA].[dbo].[TB_L2Brand_view_qryOpenOrderSuppl_162] AS L2 WITH(NOLOCK)
                 WHERE 
                     ISNULL(L2.[SKUStatus],0) <= 40
@@ -5465,6 +5857,9 @@ BEGIN
                     ,[ShipTo]           = SRC.[ShipTo]
                     ,[LicenseSticker]   = SRC.[LicenseSticker]
                     ,[HotOrder]         = SRC.[HotOrder]
+                    ,[DoNotOverShip]        = SRC.[DoNotOverShip]
+                    ,[ShipExactQty]         = SRC.[ShipExactQty]
+                    ,[DoNotShipBeforeDate]  = SRC.[DoNotShipBeforeDate]
                     ,[ArtStatus]        = CASE
                                                      WHEN UPPER(ISNULL(SRC.[Status/Date],'')) LIKE '%RFP%' THEN 'RFP'
                                                      ELSE 'NO RFP'
@@ -5483,17 +5878,20 @@ BEGIN
                         ,[ShipTo]               = LOGS.[Ship To]
                         ,[LicenseSticker]       = LOGS.[License Sticker]
                         ,[HotOrder]             = LOGS.[Hot Order]
+                        ,[DoNotOverShip]        = CAST(LOGS.[DoNotOverShip] AS BIT)
+                        ,[ShipExactQty]         = CAST(LOGS.[ShipExactQty] AS BIT)
+                        ,[DoNotShipBeforeDate]  = TRY_CAST(LOGS.[DoNotShipBeforeDate] AS DATE)
                         ,[RN]                   = ROW_NUMBER() OVER (
                                                         PARTITION BY LOGS.[ItemDetailID]
                                                         ORDER BY LOGS.[Insert_Time] DESC
-                                                    )   
+                                                    )
                     -- FROM [192.168.1.93].[AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export_Logs] AS LOGS WITH(NOLOCK)
                     -- FROM #TB_BACKLOG_L2BRAND_ACTIVE AS FIL
                     FROM #TB_BACKLOG_L2BRAND_ACTIVE_UNIQUE_ITEMDETAILID AS FIL
-                    INNER JOIN [AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export] AS LOGS WITH(NOLOCK)    ON FIL.[ItemDetailID] = LOGS.[ItemDetailID]  
+                    INNER JOIN [AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export] AS LOGS WITH(NOLOCK)    ON FIL.[ItemDetailID] = LOGS.[ItemDetailID]
                 ) AS SRC
                 WHERE SRC.[RN] = 1
-                
+
 
 -- select top 1 * from  [192.168.1.93].[AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export_Logs]
 -- select top 1 * from  [AppsLCA].[legacycaps].[VW_view_qryLCA_Order_Export]
@@ -5505,12 +5903,15 @@ BEGIN
                     ,[ArtStatus]            = LOGS.[ArtStatus]
                     ,[ApplicationType]      = LOGS.[ApplicationType]
                     ,[RS_Priority]          = LOGS.[RS_Priority]
-                    ,[Relabel]              = LOGS.[Relabel]  
-                    ,[MachineGroup]         = LOGS.[MachineGroup]  
-                    ,[SalesChannel]         = LOGS.[SalesChannel]  
-                    ,[ShipTo]               = LOGS.[ShipTo]  
-                    ,[LicenseSticker]       = LOGS.[LicenseSticker]  
-                    ,[HotOrder]             = LOGS.[HotOrder]  
+                    ,[Relabel]              = LOGS.[Relabel]
+                    ,[MachineGroup]         = LOGS.[MachineGroup]
+                    ,[SalesChannel]         = LOGS.[SalesChannel]
+                    ,[ShipTo]               = LOGS.[ShipTo]
+                    ,[LicenseSticker]       = LOGS.[LicenseSticker]
+                    ,[HotOrder]             = LOGS.[HotOrder]
+                    ,[DoNotOverShip]        = LOGS.[DoNotOverShip]
+                    ,[ShipExactQty]         = LOGS.[ShipExactQty]
+                    ,[DoNotShipBeforeDate]  = LOGS.[DoNotShipBeforeDate]
                 FROM #TB_BACKLOG_L2BRAND_ACTIVE AS L2
                 LEFT JOIN #TB_BACKLOG_LOOKUP_STATUSDATE AS LOGS ON LOGS.[ItemDetailID] = L2.[ItemDetailID]
 
@@ -5542,6 +5943,9 @@ BEGIN
                     ,[ShipTo]           = SRC.[ShipTo]
                     ,[LicenseSticker]   = SRC.[LicenseSticker]
                     ,[HotOrder]         = SRC.[HotOrder]
+                    ,[DoNotOverShip]        = SRC.[DoNotOverShip]
+                    ,[ShipExactQty]         = SRC.[ShipExactQty]
+                    ,[DoNotShipBeforeDate]  = SRC.[DoNotShipBeforeDate]
                     ,[ArtStatus]        = CASE
                                                      WHEN UPPER(ISNULL(SRC.[Status/Date],'')) LIKE '%RFP%' THEN 'RFP'
                                                      ELSE 'NO RFP'
@@ -5560,6 +5964,9 @@ BEGIN
                         ,[ShipTo]               = LOGS.[Ship To]
                         ,[LicenseSticker]       = LOGS.[License Sticker]
                         ,[HotOrder]             = LOGS.[Hot Order]
+                        ,[DoNotOverShip]        = CAST(LOGS.[DoNotOverShip] AS BIT)
+                        ,[ShipExactQty]         = CAST(LOGS.[ShipExactQty] AS BIT)
+                        ,[DoNotShipBeforeDate]  = TRY_CAST(LOGS.[DoNotShipBeforeDate] AS DATE)
                         ,[RN]                   = ROW_NUMBER() OVER (
                                                         PARTITION BY LOGS.[ItemDetailID]
                                                         ORDER BY LOGS.[Insert_Time] DESC
@@ -5583,18 +5990,34 @@ BEGIN
                     ,[ApplicationType]      = LOGS.[ApplicationType]
                     ,[RS_Priority]          = LOGS.[RS_Priority]
                     ,[Relabel]              = LOGS.[Relabel]
-                    ,[MachineGroup]         = LOGS.[MachineGroup]  
-                    ,[SalesChannel]         = LOGS.[SalesChannel]  
-                    ,[ShipTo]               = LOGS.[ShipTo]  
+                    ,[MachineGroup]         = LOGS.[MachineGroup]
+                    ,[SalesChannel]         = LOGS.[SalesChannel]
+                    ,[ShipTo]               = LOGS.[ShipTo]
                     ,[LicenseSticker]       = LOGS.[LicenseSticker]
                     ,[HotOrder]             = LOGS.[HotOrder]
+                    ,[DoNotOverShip]        = LOGS.[DoNotOverShip]
+                    ,[ShipExactQty]         = LOGS.[ShipExactQty]
+                    ,[DoNotShipBeforeDate]  = LOGS.[DoNotShipBeforeDate]
                 FROM #TB_BACKLOG_L2BRAND_ACTIVE AS L2
                 LEFT JOIN #TB_BACKLOG_LOOKUP_STATUSDATE_ALLLOGS AS LOGS
                     ON LOGS.[ItemDetailID] = L2.[ItemDetailID]
                 WHERE L2.[ArtStatus] IS NULL OR L2.[ArtStatus] =''
 
                 DROP TABLE IF EXISTS #TB_BACKLOG_LOOKUP_STATUSDATE_ALLLOGS
-                
+
+                -- Req Ship ShipTo=Hanover (pedido Rogelio 2026-09-21): solo modo ReqShip, a las ordenes ShipTo = 'Hanover' se les resta
+                -- @HanoverReqShipDays dias al DueDate (Req Ship) en la base. Aqui ya esta cargado ShipTo; todo lo que
+                -- se calcula despues (RunDate base, Week, LateOrder, etc.) toma el DueDate ya ajustado.
+                IF @RunDate NOT IN ('DocDate','CustDueDate','OriginalRequestDate','PromiseDate')
+                BEGIN
+                    UPDATE L2 SET
+                         [DueDate]  = DATEADD(DAY, -@HanoverReqShipDays, L2.[DueDate])
+                        ,[Week]     = CONCAT('WEEK ',RIGHT(CONCAT('00',CAST(DATEPART(WEEK, DATEADD(DAY, -@HanoverReqShipDays, L2.[DueDate])) AS VARCHAR(2))),2))
+                    FROM #TB_BACKLOG_L2BRAND_ACTIVE AS L2
+                    WHERE L2.[ShipTo] = 'Hanover'
+                      AND L2.[DueDate] IS NOT NULL
+                END
+
                 PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         PROCEDIMIENTO PARA GENERACION DE BACKLOG. LOOKUP GROUPID')
                 DROP TABLE IF EXISTS #TB_GROUPID
                 ---Tabla de GroupID de L2Brands
@@ -7494,6 +7917,9 @@ BEGIN
                 ,[L2_LicenseSticker]                = L2.[LicenseSticker]  
                 ,[L2_HotOrder]                      = L2.[HotOrder]        
                 ,[L2_Window]                        = L2.[window]
+                ,[DoNotOverShip]                    = L2.[DoNotOverShip]
+                ,[ShipExactQty]                     = L2.[ShipExactQty]
+                ,[DoNotShipBeforeDate]              = L2.[DoNotShipBeforeDate]
                 ,[Type]                             = L2.[Type]
                 ,[TypeEmbroidery]                   = L2.[TypeEmbroidery]
                 ,[Technique]                        = L2.[Technique]
@@ -7605,20 +8031,24 @@ BEGIN
                 ,[ShipCompleteYN]                   = CAST(NULL AS BIT)  -- se actualiza despues, justo tras crear #TB_BACKLOG_FINAL
                 ,[DateInsertAOO]                    = DIA.[DateInsertAOO]
                 ,[TypeRunDate]                       = @RunDate
-                ,[RunDate]                          = CASE @RunDate
-                                                         WHEN 'DocDate'             THEN OD.[Doc Date]
-                                                         WHEN 'CustDueDate'         THEN OD.[Cust Due Date]
-                                                         WHEN 'OriginalRequestDate' THEN OD.[Original Request Date]
-                                                         WHEN 'PromiseDate'         THEN OD.[PromiseDate]
-                                                         ELSE                            L2.[DueDate]
-                                                         
-                                                     END
-                                                    --  CASE @RunDate
-                                                    --         WHEN 'DocDate'             THEN B.[Doc Date]
-                                                    --         WHEN 'CustDueDate'         THEN TRY_CAST(B.[CustDueDate]         AS DATE)
-                                                    --         WHEN 'OriginalRequestDate' THEN TRY_CAST(B.[OriginalRequestDate] AS DATE)
-                                                    --         WHEN 'PromiseDate'         THEN TRY_CAST(B.[PromiseDate]         AS DATE)
-                                                    --         ELSE                            B.[Req Ship]
+                -- DSE + DoNotShipBeforeDate (TJ, correo 2026-08-20) -- PAUSADO/DESACTIVADO POR REUNION CON ROGELIO ALVAREZ (2026-08-21):
+                -- la idea era que, para prioridad DSE, si habia una DoNotShipBeforeDate MAS TEMPRANA que
+                -- el RunDate base, se usara esa fecha en vez del RunDate base (mas conservador para
+                -- planificacion). Se puso en pausa a pedido del usuario: RunDate SIEMPRE debe tomar el
+                -- ReqShip/DueDate (o el modo @RunDate seleccionado), sin override por RS_Priority/DoNotShipBeforeDate.
+                -- Las columnas [RS_Priority] y [DoNotShipBeforeDate] se siguen capturando en esta tabla
+                -- (se usan en otras reglas, p.ej. "quemada"/exportable mas abajo), solo se dejo de usarlas
+                -- para modificar [RunDate]. El CASE comentado abajo es la logica pausada, por si se retoma.
+                ,[RunDate]                          =
+                                                    --  CASE PAUSADO (ver comentario arriba, 2026-08-21):
+                                                    --     CASE
+                                                    --      WHEN L2.[RS_Priority] = 'DSE'
+                                                    --       AND L2.[DoNotShipBeforeDate] IS NOT NULL
+                                                    --       AND L2.[DoNotShipBeforeDate] < BASE.[RunDate]
+                                                    --      THEN L2.[DoNotShipBeforeDate]
+                                                    --      ELSE BASE.[RunDate]
+                                                    --  END
+                                                     BASE.[RunDate]
                 -- Placeholders: se rellenan mas abajo con UPDATE desde #TB_BACKLOG_ITEM_EXPORTABLE,
                 -- una vez calculada (depende de #TB_BACKLOG_FINAL ya completo para armarse).
                 ,[ItemStatusBucket]                 = CAST(NULL AS VARCHAR(20))
@@ -7634,6 +8064,15 @@ BEGIN
             LEFT JOIN   #TB_BACKLOG_INVENTORY_UNIFIED       AS U    ON U.[ItemDetailID]     = L2.[ItemDetailID]
             LEFT JOIN   #TB_LOOKUP_BACKLOG_ORD_DATES        AS OD   ON OD.[ItemDetailID]    = L2.[ItemDetailID]
             LEFT JOIN   #TB_LOOKUP_BACKLOG_DATEINSERT_AOO   AS DIA  ON DIA.[ItemDetailID]   = L2.[ItemDetailID]
+            -- RunDate "base", segun el modo @RunDate seleccionado (DocDate/CustDueDate/OriginalRequestDate/PromiseDate/DueDate).
+            -- Se calcula una sola vez aqui para no repetir el CASE @RunDate en la columna [RunDate] de abajo.
+            CROSS APPLY (VALUES (CASE @RunDate
+                                    WHEN 'DocDate'             THEN OD.[Doc Date]
+                                    WHEN 'CustDueDate'         THEN OD.[Cust Due Date]
+                                    WHEN 'OriginalRequestDate' THEN OD.[Original Request Date]
+                                    WHEN 'PromiseDate'         THEN OD.[PromiseDate]
+                                    ELSE                            L2.[DueDate]
+                                 END)) AS BASE([RunDate])
 
             -- ============================================================
             -- ShipCompleteYN: se trae EN VIVO desde [db1.legacycaps.com].production.dbo.order_Master,
@@ -7699,15 +8138,124 @@ BEGIN
 
             CREATE UNIQUE CLUSTERED INDEX IX_TB_BACKLOG_REMOTE_SHIPCOMPLETE_OrderNo ON #TB_BACKLOG_REMOTE_SHIPCOMPLETE([OrderNo])
 
+            -- ============================================================
+            -- AJUSTE ShipCompleteYN por SUPPLNO 100% LCA + ShipTo=Hanover (TJ, correo 2026-08-13)
+            -- Un pedido solo debe tratarse como Ship Complete si el 100% de sus ItemDetailID (segun
+            -- order_Item/order_ItemDetail remoto) tienen SupplNo = 162 (LCA). Si aunque sea un
+            -- ItemDetailID tiene otro SupplNo, no aplica Ship Complete.
+            -- Ademas, si el pedido es ShipTo = 'Hanover', tampoco debe aplicar Ship Complete (esos
+            -- pedidos ya se manejan por el proceso de Ship Manager Review, que se usa junto con Ship
+            -- Complete; no se quiere duplicar/pisar ese manejo).
+            -- En ambos casos se deja ShipCompleteYN = 0 (NO NULL): asi el pedido sigue evaluandose por
+            -- las reglas normales de exportacion por RS_Priority/%/fecha (SWR/DSE/NONE, mas abajo). Si se
+            -- dejara en NULL, el pedido quedaria fuera de TODAS las reglas de exportacion (ver comentario
+            -- en el bloque de ExportableYN, "Si ShipCompleteYN es NULL... no aplica ninguna regla").
+            -- Solo se consulta SupplNo para los pedidos que el remoto ya marco ShipCompleteYN = 1 (para
+            -- pedidos con ShipCompleteYN 0/NULL, el resultado no cambia nada -- se evita pegarle a
+            -- OPENQUERY de mas).
+            -- ============================================================
+            PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         PROCEDIMIENTO PARA GENERACION DE BACKLOG. SHIPCOMPLETEYN AJUSTE POR SUPPLNO 100% LCA (BATCH OPENQUERY)')
+
+            DROP TABLE IF EXISTS #TB_BACKLOG_DISTINCT_ORDERNO_SC1
+            SELECT DISTINCT [OrderNo]
+            INTO #TB_BACKLOG_DISTINCT_ORDERNO_SC1
+            FROM #TB_BACKLOG_REMOTE_SHIPCOMPLETE
+            WHERE [ShipCompleteYN] = 1
+
+            DROP TABLE IF EXISTS #TB_BACKLOG_REMOTE_SUPPLNO_DETAIL
+            CREATE TABLE #TB_BACKLOG_REMOTE_SUPPLNO_DETAIL
+            (
+                 [OrderNo]          VARCHAR(50)     NULL
+                ,[ItemDetailID]     BIGINT          NULL
+                ,[SupplNo]          INT             NULL
+            )
+
+            DECLARE @BatchSize_SN      INT = 300
+            DECLARE @BatchCount_SN     INT
+            DECLARE @CurrentBatch_SN   INT = 1
+            DECLARE @OrderList_SN      VARCHAR(MAX)
+            DECLARE @SQL_FILTER_SN     NVARCHAR(MAX)
+
+            DROP TABLE IF EXISTS #TB_BACKLOG_DISTINCT_ORDERNO_SC1_BATCH
+            SELECT
+                 [OrderNo]
+                ,[BatchNo] = ((ROW_NUMBER() OVER (ORDER BY [OrderNo]) - 1) / @BatchSize_SN) + 1
+            INTO #TB_BACKLOG_DISTINCT_ORDERNO_SC1_BATCH
+            FROM #TB_BACKLOG_DISTINCT_ORDERNO_SC1
+
+            SELECT @BatchCount_SN = MAX([BatchNo]) FROM #TB_BACKLOG_DISTINCT_ORDERNO_SC1_BATCH
+
+            WHILE @CurrentBatch_SN <= ISNULL(@BatchCount_SN, 0)
+            BEGIN
+                SELECT @OrderList_SN = STRING_AGG(CAST('''''' + [OrderNo] + '''''' AS VARCHAR(MAX)), ',')
+                FROM #TB_BACKLOG_DISTINCT_ORDERNO_SC1_BATCH
+                WHERE [BatchNo] = @CurrentBatch_SN
+
+                SET @SQL_FILTER_SN = N'
+            SELECT
+                 OrderNo
+                ,ItemDetailID
+                ,SupplNo
+            FROM OPENQUERY([db1.legacycaps.com], ''
+                SELECT OI.OrderNo, OIM.ItemDetailID, OIM.SupplNo
+                FROM Production.dbo.order_Item AS OI WITH(NOLOCK)
+                LEFT JOIN Production.dbo.order_ItemDetail AS OIM WITH(NOLOCK) ON OIM.orderItemID = OI.orderItemID
+                WHERE OI.OrderNo IN (' + @OrderList_SN + N')
+            '')'
+
+                INSERT INTO #TB_BACKLOG_REMOTE_SUPPLNO_DETAIL (OrderNo, ItemDetailID, SupplNo)
+                EXEC sp_executesql @SQL_FILTER_SN
+
+                SET @CurrentBatch_SN = @CurrentBatch_SN + 1
+            END
+
+            -- 100% LCA = todos los ItemDetailID del pedido (segun order_Item/order_ItemDetail) tienen
+            -- SupplNo = 162. Si no hay ningun ItemDetailID (TotalItems = 0), no se considera 100% LCA.
+            DROP TABLE IF EXISTS #TB_BACKLOG_REMOTE_SUPPLNO_PCT
+            SELECT
+                 [OrderNo]
+                ,[TotalItems]   = COUNT(*)
+                ,[LCAItems]     = SUM(CASE WHEN [SupplNo] = 162 THEN 1 ELSE 0 END)
+                ,[AllLCA]       = CASE WHEN COUNT(*) > 0 AND COUNT(*) = SUM(CASE WHEN [SupplNo] = 162 THEN 1 ELSE 0 END) THEN 1 ELSE 0 END
+            INTO #TB_BACKLOG_REMOTE_SUPPLNO_PCT
+            FROM #TB_BACKLOG_REMOTE_SUPPLNO_DETAIL
+            GROUP BY [OrderNo]
+
+            CREATE UNIQUE CLUSTERED INDEX IX_TB_BACKLOG_REMOTE_SUPPLNO_PCT_OrderNo ON #TB_BACKLOG_REMOTE_SUPPLNO_PCT([OrderNo])
+
+            -- ShipTo=Hanover a nivel Customer Order (acordado 2026-10-02, igual que SP_OrderOverview): basta con que UN item
+            -- de la CO sea ShipTo = 'Hanover' para que TODA la CO (todas sus filas) quede sin Ship Complete.
+            -- Antes era solo por fila, y como el resumen por CO usa MAX(ShipCompleteYN), una CO mixta Hanover/Miami quedaba en 1.
+            DROP TABLE IF EXISTS #TB_BACKLOG_CO_HANOVER
+            SELECT DISTINCT [CustomerOrder] = F.[L2_CustomerOrder]
+            INTO #TB_BACKLOG_CO_HANOVER
+            FROM #TB_BACKLOG_FINAL AS F
+            WHERE F.[L2_ShipTo] = 'Hanover'
+              AND F.[L2_CustomerOrder] IS NOT NULL
+
             UPDATE F
-            SET F.[ShipCompleteYN] = RSC.[ShipCompleteYN]
+            SET F.[ShipCompleteYN] = CASE
+                    WHEN F.[L2_ShipTo] = 'Hanover' OR HV.[CustomerOrder] IS NOT NULL THEN 0
+                    WHEN RSC.[ShipCompleteYN] = 1 AND ISNULL(SP.[AllLCA], 0) = 0 THEN 0
+                    ELSE RSC.[ShipCompleteYN]
+                END
             FROM #TB_BACKLOG_FINAL AS F
             LEFT JOIN #TB_BACKLOG_REMOTE_SHIPCOMPLETE AS RSC
                 ON RSC.[OrderNo] = F.[L2_CustomerOrder]
+            LEFT JOIN #TB_BACKLOG_REMOTE_SUPPLNO_PCT AS SP
+                ON SP.[OrderNo] = F.[L2_CustomerOrder]
+            LEFT JOIN #TB_BACKLOG_CO_HANOVER AS HV
+                ON HV.[CustomerOrder] = F.[L2_CustomerOrder]
+
+            DROP TABLE IF EXISTS #TB_BACKLOG_CO_HANOVER
 
             DROP TABLE IF EXISTS #TB_BACKLOG_DISTINCT_ORDERNO
             DROP TABLE IF EXISTS #TB_BACKLOG_DISTINCT_ORDERNO_BATCH
             DROP TABLE IF EXISTS #TB_BACKLOG_REMOTE_SHIPCOMPLETE
+            DROP TABLE IF EXISTS #TB_BACKLOG_DISTINCT_ORDERNO_SC1
+            DROP TABLE IF EXISTS #TB_BACKLOG_DISTINCT_ORDERNO_SC1_BATCH
+            DROP TABLE IF EXISTS #TB_BACKLOG_REMOTE_SUPPLNO_DETAIL
+            DROP TABLE IF EXISTS #TB_BACKLOG_REMOTE_SUPPLNO_PCT
 
 
                 --   select * from #TB_BACKLOG_FINAL
@@ -8393,7 +8941,7 @@ BEGIN
         SET @json_DetalleOrdenesDespachadas = (SELECT A.* FROM #DispatchOrdersFromInventoryWIP AS A ORDER BY A.[RowData] FOR JSON PATH, INCLUDE_NULL_VALUES)
         PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         JSON DetalleOrdenesDespachadas armado. Chars=', ISNULL(CAST(LEN(@json_DetalleOrdenesDespachadas) AS VARCHAR(20)),'0'))
 
-        -- OrdenesDespachadas: el usuario no lo usa -- se deja en NULL sin construir el JSON.
+    -- OrdenesDespachadas: el usuario no lo usa -- se deja en NULL sin construir el JSON.
         -- SET @json_OrdenesDespachadas = NULL
         SET @json_OrdenesDespachadas = (SELECT TOP 1 A.* FROM #DispatchOrdersFromInventoryWIP_OrdersDispatched AS A ORDER BY A.[RowData] FOR JSON PATH, INCLUDE_NULL_VALUES)
         PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         JSON OrdenesDespachadas armado. Chars=', ISNULL(CAST(LEN(@json_OrdenesDespachadas) AS VARCHAR(20)),'0'))
@@ -8414,6 +8962,7 @@ BEGIN
                                                                     ,[Cust Due Date]                = A.[Cust Due Date]
                                                                     ,[Original Request Date]        = A.[Original Request Date]
                                                                     ,[DateInsertAOO]                = CAST(A.[DateInsertAOO] AS DATE)
+                                                                    ,[DoNotShipBeforeDate]          = A.[DoNotShipBeforeDate]           ----COLUMNAS AGREGADA BACKLOG
                                                                     ,[Week]                         = CONCAT('WEEK ',RIGHT(CONCAT('00',CAST(DATEPART(WEEK, CAST(A.[RunDate] AS DATE)) AS VARCHAR(2))),2))
                                                                     ,[CustName]                     = A.[L2_CustName]
                                                                     ,[ShipComplete]                 = A.[ShipCompleteYN]
@@ -8457,9 +9006,11 @@ BEGIN
                                                                     ,[Status/Date]                  = A.[Status/Date]               
                                                                     ,[Relabel]                      = A.[L2_Relabel]           
                                                                     ,[License Sticker]              = A.[L2_LicenseSticker]                   
-                                                                    ,[Hot Order]                    = A.[L2_HotOrder]               
-                                                                    ,[EventDate]                    = A.[L2_EventDate]               
-                                                                    ,[Collection]                   = A.[Collection]           
+                                                                    ,[Hot Order]                    = A.[L2_HotOrder]
+                                                                    ,[EventDate]                    = A.[L2_EventDate]
+                                                                    ,[DoNotOverShip]                = A.[DoNotOverShip]                ----COLUMNAS AGREGADA BACKLOG
+                                                                    ,[ShipExactQty]                 = A.[ShipExactQty]                 ----COLUMNAS AGREGADA BACKLOG
+                                                                    ,[Collection]                   = A.[Collection]
                                                                         
                                                                     ,[Style]                        = A.[Style]                         ----COLUMNAS AGREGADA BACKLOG            
                                                                     ,[Season]                       = A.[Season]                        ----COLUMNAS AGREGADA BACKLOG            
@@ -8520,10 +9071,152 @@ BEGIN
                                                                     ,[Qty_EmbAppDirect]             = A.[Qty_EmbAppDirect]          
                                                                     ,[Qty_EmbAppLBA]                = A.[Qty_EmbAppLBA]             
                                                                 FROM #TB_BACKLOG_FINAL    AS A
+                                                                WHERE (@DetailStatusZero = 0 OR A.[L2_Status] = 0)
                                                                 ORDER BY A.[FinalRowData]
                                                                     FOR JSON PATH, INCLUDE_NULL_VALUES
         )
         PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         JSON Backlog armado. Chars=', ISNULL(CAST(LEN(@json_Backlog) AS VARCHAR(20)),'0'))
+
+        -- ============================================================================================================================
+        -- Persistencia en [AppsLCA].[dbo].[TB_Planning_Backlog_Units]: tabla "snapshot" que se
+        -- REEMPLAZA POR COMPLETO en cada corrida real (DROP + SELECT INTO, no TRUNCATE + INSERT,
+        -- para que el esquema/tipos de columna siempre salgan exactos de esta misma consulta -- cero
+        -- riesgo de mismatch/truncamiento si esta lista de columnas cambia mas adelante).
+        --
+        -- Reglas pedidas:
+        --   - NO se guarda en corridas de samples (@flagDispatchSamples = 1) -- se deja la tabla tal
+        --     como quedo de la ultima corrida real.
+        --   - NO respeta el filtro @DetailStatusZero -- siempre guarda el backlog COMPLETO
+        --     (por eso lee de #TB_BACKLOG_FINAL directo, sin el WHERE que sí aplica @json_Backlog).
+        -- ============================================================================================================================
+        IF @flagDispatchSamples = 0
+        BEGIN
+            DROP TABLE IF EXISTS [AppsLCA].[dbo].[TB_Planning_Backlog_Units]
+
+            SELECT
+                 [TypeRunDate]                  = A.[TypeRunDate]
+                ,[RunDate]                      = A.[RunDate]
+                ,[DueDate]                      = A.[L2_DueDate]
+                ,[PromiseDate]                  = A.[PromiseDate]
+                ,[Doc Date]                     = A.[Doc Date]
+                ,[Cust Due Date]                = A.[Cust Due Date]
+                ,[Original Request Date]        = A.[Original Request Date]
+                ,[DateInsertAOO]                = CAST(A.[DateInsertAOO] AS DATE)
+                ,[DoNotShipBeforeDate]          = A.[DoNotShipBeforeDate]
+                ,[Week]                         = CONCAT('WEEK ',RIGHT(CONCAT('00',CAST(DATEPART(WEEK, CAST(A.[RunDate] AS DATE)) AS VARCHAR(2))),2))
+                ,[CustName]                     = A.[L2_CustName]
+                ,[ShipComplete]                 = A.[ShipCompleteYN]
+                ,[Order_No]                     = A.[L2_Order_No]
+                ,[ItemDetailID]                 = A.[L2_ItemDetailID]
+                ,[L2_Quantity]                  = A.[L2_Quantity]
+                ,[Size]                         = A.[Size]
+                ,[Quantity]                     = A.[Quantity]
+                ,[QtyWithDraw]                  = A.[QtyWithDraw]
+                ,[DetailStatus]                 = A.[L2_DetailStatus]
+                ,[SKUStatus]                    = A.[L2_SKUStatus]
+                ,[Status]                       = A.[L2_Status]
+                ,[LogoStyle]                    = A.[L2_LogoStyle]
+                ,[GroupID]                      = A.[L2_GroupID]
+                ,[RS_Priority]                  = A.[L2_RS_Priority]
+                ,[Style Color]                  = A.[L2_Style_Color]
+                ,[StyleID]                      = A.[L2_StyleID]
+                ,[CSRName]                      = A.[L2_CSRName]
+                ,[DesignNo]                     = A.[L2_DesignNo]
+                ,[SKUID]                        = A.[L2_SKUID]
+                ,[CustPO]                       = A.[L2_CustPO]
+                ,[PriceCode]                    = A.[PriceCode]
+                ,[Product Division]             = A.[L2_ProductDivision]
+                ,[Type]                         = A.[Type]
+                ,[TypeEmbroidery]               = A.[TypeEmbroidery]
+                ,[Technique]                    = A.[Technique]
+                ,[MachineGroup]                 = A.[L2_MachineGroup]
+                ,[ApplicationType]              = A.[L2_ApplicationType]
+                ,[Group]                        = A.[L2_Group]
+                ,[SalesChannel]                 = A.[L2_SalesChannel]
+                ,[ArtStatus]                    = A.[ArtStatus]
+                ,[LCAComments]                  = A.[LCAComments]
+                ,[Last BU]                      = A.[Last BU]
+                ,[New BU]                       = A.[NewBucket]
+                ,[Delta]                        = CAST(NULL AS VARCHAR(50))
+                ,[window]                       = A.[L2_Window]
+                ,[PONumber]                     = A.[PONumber]
+                ,[MO]                           = A.[MO]
+                ,[ShipTo]                       = A.[L2_ShipTo]
+                ,[InventoryDate]                = A.[InventoryDate]
+                ,[Status/Date]                  = A.[Status/Date]
+                ,[Relabel]                      = A.[L2_Relabel]
+                ,[License Sticker]              = A.[L2_LicenseSticker]
+                ,[Hot Order]                    = A.[L2_HotOrder]
+                ,[EventDate]                    = A.[L2_EventDate]
+                ,[DoNotOverShip]                = A.[DoNotOverShip]
+                ,[ShipExactQty]                 = A.[ShipExactQty]
+                ,[Collection]                   = A.[Collection]
+                ,[Style]                        = A.[Style]
+                ,[Season]                       = A.[Season]
+                ,[Color]                        = A.[Color]
+                ,[BundleBarcode]                = A.[BundleBarcode]
+                ,[BoxNumber]                    = A.[FormattedBoxNumber]
+                ,[MOStatus]                     = A.[Status]
+                ,[ProductionStatus]             = A.[ProductionStatus]
+                ,[PWModulo]                     = A.[PWModulo]
+                ,[FabricDD]                     = A.[FabricDD]
+                ,[SewingDate]                   = A.[SewingDate]
+                ,[Inv_Pack_Date]                = A.[Inv_Pack_Date]
+                ,[Availability]                 = A.[Availability]
+                ,[discard_by_percentage]        = A.[discard_by_percentage]
+                ,[DateArriveInPackingForOrder]  = A.[DateArriveInPackingForOrder]
+                ,[PreviewLCAComments]           = A.[PreviewLCAComments]
+                ,[TakeForProcedure]             = A.[TakeForProcedure]
+                ,[DateForConteiner]             = A.[DateForConteiner]
+                ,[LateOrder]                    = A.[LateOrder]
+                ,[DaysLateOrder]                = A.[DaysLateOrder]
+                ,[Waybill]                      = A.[Waybill]
+                ,[ShipDate]                     = A.[ShipDate]
+                ,[Bin]                          = A.[Bin]
+                ,[InventoryLineType]            = A.[InventoryLineType]
+                ,[ExportYN]                     = A.[ExportableYN]
+                ,[ExportComment]                = A.[ExportFlagCriteria]
+                ,[ProductionLeadTime]           = A.[ProductionLeadTimeDays]
+                ,[ScreenPrint]                  = A.[ScreenPrint]
+                ,[ScreenPrintAfter]	            = A.[ScreenPrintAfter]
+                ,[ScreenPrintBefore]            = A.[ScreenPrintBefore]
+                ,[SublimationBefore]            = A.[SublimationBefore]
+                ,[SublimationAfter]	            = A.[SublimationAfter]
+                ,[HDP]			                = A.[HDP]
+                ,[Blanks]			            = A.[Blanks]
+                ,[Embroidery]		            = A.[Embroidery]
+                ,[EmbHWApplique]                = A.[EmbHWApplique]
+                ,[EmbHWDirect]                  = A.[EmbHWDirect]
+                ,[EmbHWPatch]                   = A.[EmbHWPatch]
+                ,[EmbHWHDP]                     = A.[EmbHWHDP]
+                ,[EmbAppDirect]                 = A.[EmbAppDirect]
+                ,[EmbAppLBA]                    = A.[EmbAppLBA]
+                ,[Qty_ScreenPrint]              = A.[Qty_ScreenPrint]
+                ,[Qty_ScreenPrintAfter]	        = A.[Qty_ScreenPrintAfter]
+                ,[Qty_ScreenPrintBefore]        = A.[Qty_ScreenPrintBefore]
+                ,[Qty_SublimationBefore]        = A.[Qty_SublimationBefore]
+                ,[Qty_SublimationAfter]	        = A.[Qty_SublimationAfter]
+                ,[Qty_HDP]			            = A.[Qty_HDP]
+                ,[Qty_Blanks]			        = A.[Qty_Blanks]
+                ,[Qty_Embroidery]		        = A.[Qty_Embroidery]
+                ,[Qty_EmbHWApplique]            = A.[Qty_EmbHWApplique]
+                ,[Qty_EmbHWDirect]              = A.[Qty_EmbHWDirect]
+                ,[Qty_EmbHWPatch]               = A.[Qty_EmbHWPatch]
+                ,[Qty_EmbHWHDP]                 = A.[Qty_EmbHWHDP]
+                ,[Qty_EmbAppDirect]             = A.[Qty_EmbAppDirect]
+                ,[Qty_EmbAppLBA]                = A.[Qty_EmbAppLBA]
+                ,[FinalRowData]                 = A.[FinalRowData]   -- para poder hacer ORDER BY al consultar (heap, sin orden garantizado)
+            INTO [AppsLCA].[dbo].[TB_Planning_Backlog_Units]
+            FROM #TB_BACKLOG_FINAL AS A
+            -- where A.[PONumber] = 'ORD-6280242'
+            -- Sin WHERE de @DetailStatusZero a proposito: esta tabla siempre guarda el backlog completo.
+
+            PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         TB_Planning_Backlog_Units reemplazada. Filas=', ISNULL(CAST(@@ROWCOUNT AS VARCHAR(20)),'0'))
+        END
+        ELSE
+        BEGIN
+            PRINT CONCAT(FORMAT(GETDATE(), 'yyyy-MM-dd HH:mm:ss.fff'),'         TB_Planning_Backlog_Units NO actualizada (corrida de samples, flagDispatchSamples=1).')
+        END
 
         SET @result = (
             SELECT

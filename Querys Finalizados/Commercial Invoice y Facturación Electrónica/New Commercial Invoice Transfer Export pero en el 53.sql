@@ -16,7 +16,7 @@ Declare @Executing_Date datetime = null
 Declare @Finished_Date datetime=null
 Declare @TransferVal INT = 0
 
-SET @WayBill = 'AIR-APP-20261019'
+SET @WayBill = 'AIR-APP-20261118'
 -- declare WayBill_status cursor for select  * from [AppsLCA].[dbo].[ImportExport_CommercialInvoice_Status]
 -- 		where status='Pending'
 
